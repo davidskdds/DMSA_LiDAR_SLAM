@@ -1,0 +1,17 @@
+# FAST-LIO2 baseline (paper Table I) layered on the DMSA demo image.
+# Build: docker build --progress=plain -f docker/Dockerfile.fastlio -t osrr/davidskdds__dmsa_lidar_slam:fastlio .
+# Run:   docker run --rm --name osrr_dmsa_fastlio -e ROS_DOMAIN_ID=222 -v /path/to/data:/data \
+#            osrr/davidskdds__dmsa_lidar_slam:fastlio
+FROM osrr/davidskdds__dmsa_lidar_slam:demo
+ARG FASTLIO_COMMIT=7cc4175
+RUN apt-get update && apt-get install -y --no-install-recommends python3-dev ros-noetic-message-generation \
+    && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /fastlio_ws/src && cd /fastlio_ws/src \
+    && git clone https://github.com/hku-mars/FAST_LIO.git && cd FAST_LIO && git checkout ${FASTLIO_COMMIT} \
+    && git submodule update --init --depth 1
+COPY docker/fastlio/livox_ros_driver /fastlio_ws/src/livox_ros_driver
+COPY docker/fastlio /fastlio_ws/src/fastlio_cfg
+RUN touch /fastlio_ws/src/fastlio_cfg/CATKIN_IGNORE && cd /fastlio_ws && . /opt/ros/noetic/setup.sh \
+    && catkin config --extend /opt/ros/noetic -DCMAKE_BUILD_TYPE=Release \
+    && catkin build -j3 --no-status livox_ros_driver fast_lio
+CMD ["/fastlio_ws/src/fastlio_cfg/run_fastlio.sh"]
