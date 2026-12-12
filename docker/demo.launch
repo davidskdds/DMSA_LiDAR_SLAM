@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- Headless variant of launch/<config>.launch (no RViz). bag_dirs/result_dir are overridden. -->
+<launch>
+  <arg name="config" default="hilti_2022"/>
+  <arg name="bag" />
+  <arg name="out" />
+  <node name="dmsa_slam_ros" pkg="dmsa_slam_ros" type="dmsa_slam_ros" output="screen" required="true">
+    <rosparam command="load" file="$(find dmsa_slam_ros)/config/slam_settings.yaml" />
+    <rosparam command="load" file="$(find dmsa_slam_ros)/config/$(arg config).yaml" />
+    <param name="bag_dirs" value="$(arg bag)" />
+    <param name="result_dir" value="$(arg out)" />
+  </node>
+</launch>
