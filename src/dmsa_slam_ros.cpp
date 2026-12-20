@@ -186,6 +186,9 @@ void DmsaSlamRos::loadParameters()
     reader.read("use_loop_closure", config_.useLoopClosure);
     reader.read("loop_search_radius", config_.loopSearchRadius);
     reader.read("loop_min_overlap", config_.loopMinOverlap);
+    reader.read("optimize_keyframes_after_loop_closure", config_.optimizeKeyframesAfterLoopClosure);
+
+    reader.read("use_global_optimization", config_.useGlobalOptimization);
 
     reader.read("grid_size_1_factor", config_.gridSize1Factor);
     reader.read("grid_size_2_factor", config_.gridSize2Factor);
@@ -218,6 +221,18 @@ void DmsaSlamRos::run()
     if (numProcessedScans_ == 0)
         ROS_ERROR("No pose was estimated, check the topics and the sensor type");
     saveResults();
+
+    // The results are already saved, hence nothing is lost if the node is stopped in the meantime.
+    if (config_.useGlobalOptimization && numProcessedScans_ > 0 && ros::ok())
+    {
+        ROS_INFO("Global optimization of all keyframes . . .");
+        const ros::WallTime start = ros::WallTime::now();
+        if (slam_->optimizeMap())
+            saveResults();
+        else
+            ROS_WARN("Global optimization failed, the map is not changed");
+        ROS_INFO_STREAM("Global optimization took " << (ros::WallTime::now() - start).toSec() << " s");
+    }
     publishMap();
     ROS_INFO("Processing of rosbags/s finished . . .");
 

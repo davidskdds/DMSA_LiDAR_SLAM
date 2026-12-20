@@ -43,10 +43,47 @@ constexpr float kMinOverlapRadius = 0.15f;
 constexpr int kNumRecentKeyframes = 15;
 /// All linked keyframes are optimised if this number of keyframes was added since the last time.
 constexpr int kFullOptimizationInterval = 10;
+/// The joint optimisation of many keyframes must be able to correct accumulated errors. Hence the odometry has a lower
+/// weight than in the optimisation with each new keyframe.
+constexpr double kAlignmentOdometryFactor = 0.01;
 /// The IMU is not used if there are no measurements for this number of scans at the beginning.
 constexpr int kMaxScansWithoutImu = 20;
 /// After this number of lost scans a keyframe is added, so that the mapping can continue in unknown areas.
 constexpr int kMaxLostScans = 5;
+
+/// @param gridSize the voxel sizes are relative to this size
+KeyframeProblemSettings makeKeyframeProblemSettings(const Config &config, float gridSize)
+{
+    KeyframeProblemSettings settings;
+    settings.pointSets.voxelSizes = {static_cast<float>(config.gridSize1Factor * gridSize),
+                                     static_cast<float>(config.gridSize2Factor * gridSize)};
+    settings.pointSets.minPointsPerSet = config.minNumPointsGaussKey;
+    settings.pointSets.gaussian.planarityExponent = config.planarityExponent;
+    settings.pointSets.numThreads = config.numThreads;
+    settings.gravity = config.gravity();
+    settings.useGravity = config.useImu && config.useGravityTermInKeyframeOpt;
+    settings.gravityWeight = config.balancingFactorGravity;
+    settings.useOdometry = config.useOdometryTermInKeyframeOpt;
+    settings.odometryWeight = config.balancingFactorOdometry;
+    return settings;
+}
+
+OptimizerSettings makeKeyframeOptimizerSettings(const Config &config)
+{
+    OptimizerSettings settings;
+    settings.maxIterations = config.numIterKeyframeOptim;
+    settings.stepScale = config.alphaKeyframeOptim;
+    settings.maxStep = config.maxStepKeyframeOptim;
+    settings.minStepNorm = config.epsilonKeyframeOpt;
+    return settings;
+}
+
+KeyframeAlignmentSettings makeKeyframeAlignmentSettings(const Config &config)
+{
+    KeyframeAlignmentSettings settings{makeKeyframeProblemSettings(config, 1.0f), makeKeyframeOptimizerSettings(config)};
+    settings.problem.odometryWeight *= kAlignmentOdometryFactor;
+    return settings;
+}
 
 LoopClosureSettings makeLoopClosureSettings(const Config &config)
 {
@@ -54,6 +91,8 @@ LoopClosureSettings makeLoopClosureSettings(const Config &config)
     settings.searchRadius = config.loopSearchRadius;
     settings.minOverlap = config.loopMinOverlap;
     settings.numThreads = config.numThreads;
+    settings.optimizeKeyframes = config.optimizeKeyframesAfterLoopClosure;
+    settings.keyframeAlignment = makeKeyframeAlignmentSettings(config);
     return settings;
 }
 
@@ -95,6 +134,26 @@ std::optional<FrameResult> DmsaSlam::finish()
     std::optional<LidarScan> scanToProcess = std::move(pendingScan_);
     pendingScan_.reset();
     return scanToProcess ? processScan(*scanToProcess) : std::nullopt;
+}
+
+bool DmsaSlam::optimizeMap()
+{
+    std::vector<Pose> poses;
+    for (int id = 0; id < map_.size(); ++id)
+        poses.push_back(map_.at(id).pose);
+    const std::optional<std::vector<Pose>> result =
+        alignKeyframes(map_, 0, poses, makeKeyframeAlignmentSettings(config_));
+    if (!result)
+        return false;
+
+    double maxCorrection = 0.0;
+    for (std::size_t i = 0; i < poses.size(); ++i)
+        maxCorrection = std::max(maxCorrection, ((*result)[i].translation - poses[i].translation).norm());
+    std::cerr << "[dmsa] Global optimisation of " << poses.size() << " keyframes, maximum correction: " << maxCorrection
+              << " m\n";
+    updateKeyframePoses(0, *result);
+    map_.resetOdometry();
+    return true;
 }
 
 std::optional<FrameResult> DmsaSlam::processScan(const LidarScan &rawScan)
@@ -550,7 +609,6 @@ void DmsaSlam::optimizeKeyframes(int firstId)
     if (map_.size() - firstId < 2)
         return;
 
-    KeyframeProblemSettings problemSettings;
     std::vector<const Keyframe *> keyframes;
     float gridSize = std::numeric_limits<float>::max();
     for (int id = firstId; id < map_.size(); ++id)
@@ -559,25 +617,8 @@ void DmsaSlam::optimizeKeyframes(int firstId)
         gridSize = std::min(gridSize, map_.at(id).gridSize);
     }
 
-    problemSettings.pointSets.voxelSizes = {static_cast<float>(config_.gridSize1Factor * gridSize),
-                                            static_cast<float>(config_.gridSize2Factor * gridSize)};
-    problemSettings.pointSets.minPointsPerSet = config_.minNumPointsGaussKey;
-    problemSettings.pointSets.gaussian.planarityExponent = config_.planarityExponent;
-    problemSettings.pointSets.numThreads = config_.numThreads;
-    problemSettings.gravity = config_.gravity();
-    problemSettings.useGravity = config_.useImu && config_.useGravityTermInKeyframeOpt;
-    problemSettings.gravityWeight = config_.balancingFactorGravity;
-    problemSettings.useOdometry = config_.useOdometryTermInKeyframeOpt;
-    problemSettings.odometryWeight = config_.balancingFactorOdometry;
-
-    OptimizerSettings settings;
-    settings.maxIterations = config_.numIterKeyframeOptim;
-    settings.stepScale = config_.alphaKeyframeOptim;
-    settings.maxStep = config_.maxStepKeyframeOptim;
-    settings.minStepNorm = config_.epsilonKeyframeOpt;
-
-    KeyframeProblem problem(keyframes, problemSettings);
-    DmsaOptimizer(settings).optimize(problem);
+    KeyframeProblem problem(keyframes, makeKeyframeProblemSettings(config_, gridSize));
+    DmsaOptimizer(makeKeyframeOptimizerSettings(config_)).optimize(problem);
 
     updateKeyframePoses(firstId, problem.worldPoses());
 }
@@ -600,6 +641,8 @@ void DmsaSlam::updateKeyframePoses(int firstId, const std::vector<Pose> &poses)
     const Pose previousPose = map_.latest().pose;
     map_.setPoses(firstId, poses);
 
+    if (!trajectory_)
+        return;
     // The sliding window moves rigidly with the new keyframe.
     const Pose correction = map_.latest().pose * previousPose.inverse();
     std::vector<Pose> controlPoses = trajectory_->controlPoses();

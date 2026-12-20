@@ -20,7 +20,7 @@ exit_when_finished: false
 max_num_points_per_scan: 3000
 # All points within this distance are kept, even if the maximum number of points is exceeded. With 0.0, the maximum is a
 # hard limit. Larger values, e.g. 30.0, are slightly more accurate but considerably slower.
-min_distance_ds: 0.0
+min_distance_ds: 20.0
 # lower limit for the voxel size, small values are required in narrow environments
 min_grid_size: 0.07
 
@@ -115,6 +115,14 @@ use_loop_closure: true
 loop_search_radius: 5.0
 # required overlap after the registration
 loop_min_overlap: 0.6
+# true: all keyframes from the beginning to the end of the loop are optimized with DMSA directly after the pose graph.
+# The processing pauses for this time at each loop closure.
+optimize_keyframes_after_loop_closure: false
+
+## GLOBAL OPTIMIZATION
+
+# true: all keyframes are optimized together with DMSA after the last scan, the results are saved before and afterwards
+use_global_optimization: false
 
 # set to true if the unit of acceleration measurements in imu messages is g (livox)
 acceleration_in_g: false

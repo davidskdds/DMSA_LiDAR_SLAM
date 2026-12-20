@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 
 #include <Eigen/Eigenvalues>
 
@@ -39,6 +40,9 @@ constexpr double kLoopTranslationDeviation = 0.02;       ///< [m]
 constexpr double kOdometryRotationDeviation = 0.003;     ///< [rad]
 constexpr double kOdometryTranslationDeviation = 0.02;   ///< [m]
 constexpr double kDisconnectedDeviationFactor = 100.0;   ///< for keyframes that were added after a tracking loss
+
+/// The optimisation of all keyframes must not change the relative position at the loop by more than this distance [m].
+constexpr double kMaxLoopChange = 0.1;
 
 /// Merges the points of several keyframes in the frame of the reference keyframe.
 Keyframe mergeKeyframes(const KeyframeMap &map, int firstId, int lastId, int referenceId)
@@ -173,7 +177,27 @@ std::optional<std::vector<Pose>> LoopClosure::detectAndOptimize(const KeyframeMa
         loops_.pop_back();
         return std::nullopt;
     }
+    if (settings_.optimizeKeyframes)
+        alignLoop(map, *loop, poses);
     return poses;
+}
+
+void LoopClosure::alignLoop(const KeyframeMap &map, const PoseGraphEdge &loop, std::vector<Pose> &poses) const
+{
+    const std::vector<Pose> initial(poses.begin() + loop.from, poses.begin() + loop.to + 1);
+    const std::optional<std::vector<Pose>> result =
+        alignKeyframes(map, loop.from, initial, settings_.keyframeAlignment);
+    if (!result)
+        return;
+
+    const Pose before = initial.front().inverse() * initial.back();
+    const Pose after = result->front().inverse() * result->back();
+    if ((after.translation - before.translation).norm() > kMaxLoopChange)
+    {
+        std::cerr << "[dmsa] The keyframe optimisation contradicts the loop closure and is discarded\n";
+        return;
+    }
+    std::copy(result->begin(), result->end(), poses.begin() + loop.from);
 }
 
 std::optional<PoseGraphEdge> LoopClosure::registerLatestKeyframe(const KeyframeMap &map, int candidateId) const

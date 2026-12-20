@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 
+#include "DMSA/KeyframeAlignment.h"
 #include "DMSA/KeyframeMap.h"
 #include "DMSA/PoseGraph.h"
 
@@ -25,6 +26,10 @@ struct LoopClosureSettings
     double maxRelativeDrift = 0.03; ///< corrections that are larger than this ratio of the travelled distance ...
     double minAllowedDrift = 0.5;   ///< ... and larger than this distance are implausible [m]
     int numThreads = 1;
+
+    /// Optimise all keyframes of the loop with DMSA after the pose graph.
+    bool optimizeKeyframes = false;
+    KeyframeAlignmentSettings keyframeAlignment;
 };
 
 /// Detects that the sensor returned to a part of the map that is not considered by the keyframe optimisation anymore,
@@ -43,6 +48,9 @@ public:
 
 private:
     std::optional<PoseGraphEdge> registerLatestKeyframe(const KeyframeMap &map, int candidateId) const;
+    /// Aligns the points of all keyframes of the loop. The poses are not changed if the result contradicts the loop.
+    /// @param poses result of the pose graph for all keyframes
+    void alignLoop(const KeyframeMap &map, const PoseGraphEdge &loop, std::vector<Pose> &poses) const;
 
     LoopClosureSettings settings_;
     std::vector<PoseGraphEdge> loops_;

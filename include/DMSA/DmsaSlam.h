@@ -62,6 +62,10 @@ public:
     /// Processes the last scan, which is still waiting for IMU measurements.
     std::optional<FrameResult> finish();
 
+    /// Optimises all keyframes of the map together. This is intended for the end of the processing.
+    /// @return false if the optimisation failed. The map is not changed in this case.
+    bool optimizeMap();
+
     const KeyframeMap &map() const { return map_; }
     int numLoops() const { return loopClosure_.numLoops(); }
     const Eigen::Vector3d &gyroscopeBias() const { return gyroscopeBias_; }

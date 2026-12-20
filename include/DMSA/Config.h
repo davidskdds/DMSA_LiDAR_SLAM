@@ -80,6 +80,10 @@ struct Config
     bool useLoopClosure = true;
     double loopSearchRadius = 5.0; ///< [m]
     double loopMinOverlap = 0.6;   ///< required overlap after the registration
+    bool optimizeKeyframesAfterLoopClosure = false; ///< DMSA of all keyframes of the loop
+
+    /// Joint DMSA of all keyframes after the last scan, see DmsaSlam::optimizeMap().
+    bool useGlobalOptimization = false;
 
     // point sets
     double gridSize1Factor = 2.0;

@@ -47,6 +47,7 @@ add_library(dmsa_core
   src/DMSA/Geometry.cpp
   src/DMSA/ImuBuffer.cpp
   src/DMSA/ImuPreintegration.cpp
+  src/DMSA/KeyframeAlignment.cpp
   src/DMSA/KeyframeMap.cpp
   src/DMSA/KeyframeProblem.cpp
   src/DMSA/LoopClosure.cpp

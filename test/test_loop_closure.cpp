@@ -132,6 +132,33 @@ TEST(LoopClosure, CorrectsDrift)
     EXPECT_FALSE(loopClosure.detectAndOptimize(map, 20).has_value()) << "no repeated search";
 }
 
+TEST(LoopClosure, KeyframeOptimizationReducesTheRemainingDrift)
+{
+    const Eigen::Vector3d drift(0.4, -0.2, 0.1);
+    const KeyframeMap map = makeDriftedMap({4.0, 3.0, 1.5}, drift);
+    const auto maxError = [&](const std::vector<Pose> &poses) {
+        double result = 0.0;
+        for (int id = 0; id < map.size(); ++id)
+        {
+            const Eigen::Vector3d truePosition = map.at(id).pose.translation - std::max(0.0, (id - 10) / 14.0) * drift;
+            result = std::max(result, (poses[static_cast<std::size_t>(id)].translation - truePosition).norm());
+        }
+        return result;
+    };
+
+    LoopClosureSettings settings;
+    settings.numThreads = 2;
+    const auto poseGraphResult = LoopClosure(settings).detectAndOptimize(map, 20);
+    settings.optimizeKeyframes = true;
+    settings.keyframeAlignment.problem.pointSets.voxelSizes = {2.0f, 5.0f};
+    settings.keyframeAlignment.problem.pointSets.numThreads = 2;
+    settings.keyframeAlignment.problem.useGravity = false;
+    const auto result = LoopClosure(settings).detectAndOptimize(map, 20);
+    ASSERT_TRUE(poseGraphResult.has_value() && result.has_value());
+    EXPECT_LT(maxError(*result), 0.5 * maxError(*poseGraphResult)) << maxError(*poseGraphResult);
+    EXPECT_LT(maxError(*result), 0.03);
+}
+
 TEST(LoopClosure, ReconnectsTheMapAfterTrackingLoss)
 {
     // Only the latest keyframe was added after the loss, the previous ones have a different error.

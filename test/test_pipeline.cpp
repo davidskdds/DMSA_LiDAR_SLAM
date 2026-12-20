@@ -208,6 +208,37 @@ TEST(DmsaSlam, DoesNotMoveIfTheSurroundingsAreUnknown)
         EXPECT_LT(entry.pose.translation.norm(), 0.05) << entry.stamp - kStart;
 }
 
+TEST(DmsaSlam, OptimizesAllKeyframesAtTheEnd)
+{
+    Config config = testConfig();
+    config.distNewKeyframe = 0.2;
+    config.lastNKeyframesForOptim = 3;
+    DmsaSlam slam(config);
+    EXPECT_FALSE(slam.optimizeMap()) << "empty map";
+
+    double imuStamp = kStart - 0.2;
+    for (int i = 0; i < 50; ++i)
+    {
+        const double scanStart = kStart + kScanPeriod * i;
+        for (; imuStamp < scanStart + kScanPeriod; imuStamp += 0.005)
+            slam.addImuMeasurement(trueImu(imuStamp, Eigen::Vector3d::Zero()));
+        slam.addScan(simulateScan(scanStart));
+    }
+    slam.finish();
+    const auto error = [&slam]() {
+        const auto trajectory = slam.trajectory();
+        const Pose worldToTruth = truePose(trajectory.front().stamp) * trajectory.front().pose.inverse();
+        double result = 0.0;
+        for (const StampedPose &entry : trajectory)
+            result = std::max(result, ((worldToTruth * entry.pose).translation - truePose(entry.stamp).translation).norm());
+        return result;
+    };
+    ASSERT_GT(slam.map().size(), config.lastNKeyframesForOptim);
+    const double errorBefore = error();
+    EXPECT_TRUE(slam.optimizeMap());
+    EXPECT_LT(error(), errorBefore + 0.005);
+}
+
 TEST(DmsaSlam, SurvivesInvalidInput)
 {
     Config config = testConfig();
