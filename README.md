@@ -1,5 +1,5 @@
 # DMSA-SLAM
-DMSA LiDAR SLAM is a robust and accurate package for LiDAR and IMU based mapping. First point clouds within a sliding time window are optimized conjointly with so called static points from the map and IMU measurements. When a new keyframe is added to the map, related keyframes are optimized. Keyframes are stored in a ring buffer, therefore old keyframes are deleted from a certain map size.
+DMSA LiDAR SLAM is a robust and accurate package for LiDAR and IMU based mapping. First point clouds within a sliding time window are optimized conjointly with so called static points from the map and IMU measurements. When a new keyframe is added to the map, related keyframes are optimized. All keyframes are kept in the map, but only the latest ones (`last_n_keyframes_for_optim`) are used for tracking and keyframe optimization.
 For point cloud alignment, **Dense Multi Scan Adjustment** (DMSA) is used. Details can be found in our paper ([IEEE](https://ieeexplore.ieee.org/document/10610818)/[arXiv](https://arxiv.org/abs/2402.19044)).
 
 If you use DMSA-SLAM in an academic work, please cite:
@@ -16,6 +16,29 @@ If you use DMSA-SLAM in an academic work, please cite:
   ```
 
 **The use of IMU data is not mandatory, but recommended.**
+
+## Updates
+
+### 2026-12-20: Code rewritten and optimized
+
+- **More accurate:** about the same accuracy as in the [paper](https://arxiv.org/abs/2402.19044) on the easier sequences and clearly lower errors on the difficult ones (see table).
+- **Faster:** analytic derivatives replace the numerical ones in the optimization.
+- **More robust tracking:** scans are registered to the keyframes with the largest overlap instead of the closest ones, and lost tracking is detected and, if possible, recovered.
+- **Loop closure:** when the sensor returns close to an earlier keyframe, the accumulated drift is corrected. Optionally, all keyframes of the loop are optimized with DMSA afterwards (`optimize_keyframes_after_loop_closure`).
+- **Global optimization (optional):** all keyframes are optimized together with DMSA at the end of the processing (`use_global_optimization`).
+- **Better IMU handling:** the gyroscope bias is estimated continuously instead of only once at the beginning, and the mapping waits for IMU data that starts late, so that the map is aligned with gravity.
+- **Cleaner code:** ROS-independent core library with unit tests and reproducible results.
+
+Position error (RMSE) on the Hilti-Oxford sequences that are evaluated in the paper:
+
+| Sequence | Paper | This version | Improvement |
+|---|---|---|---|
+| exp04 Construction | 0.022 m | 0.021 m | - |
+| exp06 Construction | 0.047 m | 0.048 m | - |
+| exp14 Basement | 0.068 m | 0.035 m | 49 % |
+| exp18 Corridor | 0.378 m | 0.096 m | 75 % |
+
+Mean of three runs with different random seeds. The default parameters were tuned on these sequences. The other datasets of the paper were not evaluated again.
 
 <figure>
 <img src="./doc/basement_bv.png" alt="drawing" width="600"/>
@@ -53,7 +76,7 @@ If you use DMSA-SLAM in an academic work, please cite:
 
 
 ## Preface
-The package is primarily designed as an offline mapping module and the default parameters are optimized towards robustness and accuracy. The processing speed is highly dependent on the hardware used and the data acquisition environment. The processing time is close to the recording time with 4 threads on a desktop computer, but sections in narrow or complex environments take longer. Indoor sequences with a dense environment take longer. The number of points per scan is limited to `max_num_points_per_scan`. For a slightly higher accuracy at the cost of a considerably longer processing time, set `min_distance_ds: 30.0`, so that all points within 30 m are kept.
+The package is primarily designed as an offline mapping module and the default parameters are optimized towards robustness and accuracy. The processing speed is highly dependent on the hardware used and the data acquisition environment. The processing time is close to the recording time with 4 threads on a desktop computer, but sections in narrow or complex environments take longer. Indoor sequences with a dense environment take longer. The number of points per scan is limited to `max_num_points_per_scan`, except for points within `min_distance_ds` (20 m by default), which are all kept after the voxel grid filter. With `min_distance_ds: 0.0`, the maximum is a hard limit.
 
 **Note:** In order to publish the software under the MIT license, a different type of interpolation was used to calculate the dense trajectory poses, in contrast to the published [paper](https://arxiv.org/abs/2402.19044). While [Cubic Hermitian spline interpolation](https://github.com/ttk592/spline) was used for the results published in the paper, in the published software [Barycentric Rational interpolation](https://live.boost.org/doc/libs/1_72_0/libs/math/doc/html/math_toolkit/barycentric.html) is used. This change and the continuous development of the software may lead to minor deviations in accuracy compared to the published results.
 
@@ -183,6 +206,7 @@ By default, the node keeps running after the processing, so that the map can be 
   - `KeyframeProblem`: adjustment of the keyframe poses
   - `DmsaOptimizer`: damped Gauss-Newton optimisation of both problems
   - `LoopClosure`, `PoseGraph`: correction of the accumulated drift
+  - `KeyframeAlignment`: joint adjustment of many keyframes after a loop closure or at the end of the processing
 - `include`, `src`: ROS node, conversion of point cloud messages
 - `test`: unit tests
 
