@@ -45,6 +45,12 @@ void KeyframeMap::add(Keyframe keyframe)
     keyframes_.push_back(std::move(keyframe));
 }
 
+void KeyframeMap::resetOdometry()
+{
+    for (std::size_t i = 1; i < keyframes_.size(); ++i)
+        keyframes_[i].odometryFromPrevious = keyframes_[i - 1].pose.inverse() * keyframes_[i].pose;
+}
+
 void KeyframeMap::setPoses(int firstId, const std::vector<Pose> &poses)
 {
     if (firstId < 0 || firstId + static_cast<int>(poses.size()) > size())

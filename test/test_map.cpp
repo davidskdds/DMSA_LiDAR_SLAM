@@ -54,6 +54,16 @@ TEST(KeyframeMap, OdometryMeasurementIsNotChangedByOptimization)
     EXPECT_THROW(map.setPoses(1, {Pose(), Pose()}), std::out_of_range);
 }
 
+TEST(KeyframeMap, OdometryCanBeReplacedAfterLoopClosure)
+{
+    KeyframeMap map(10);
+    map.add(makePlane({0.0, 0.0, 0.0}, -1.0f));
+    map.add(makePlane({1.0, 0.0, 0.0}, -1.0f));
+    map.setPoses(1, {Pose(Eigen::Matrix3d::Identity(), {2.0, 0.0, 0.0})});
+    map.resetOdometry();
+    EXPECT_DOUBLE_EQ(map.at(1).odometryFromPrevious.translation.x(), 2.0);
+}
+
 TEST(KeyframeMap, KeepsInactiveKeyframes)
 {
     KeyframeMap map(2);

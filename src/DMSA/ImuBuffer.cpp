@@ -10,19 +10,47 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace dmsa
 {
+
+namespace
+{
+
+/// Older measurements are either delayed or the beginning of a jump in time [s].
+constexpr double kMinTimeJump = 1.0;
+/// Number of latest intervals for the sample period.
+constexpr std::size_t kMaxNumIntervals = 1000;
+
+} // namespace
 
 bool ImuBuffer::add(const ImuSample &sample)
 {
     if (!std::isfinite(sample.stamp) || !sample.acceleration.allFinite() || !sample.angularVelocity.allFinite())
         return false;
     if (!samples_.empty() && sample.stamp <= samples_.back().stamp)
-        return false;
+    {
+        if (samples_.back().stamp - sample.stamp < kMinTimeJump)
+            return false;
+
+        // Either this stamp is corrupt or the buffer contains stamps from the future, for example a single corrupt one
+        // or a later recording. The second case is confirmed by a second consistent measurement.
+        const bool isConfirmed = jumpCandidate_ && sample.stamp > jumpCandidate_->stamp &&
+                                 sample.stamp - jumpCandidate_->stamp < kMinTimeJump;
+        if (!isConfirmed)
+        {
+            jumpCandidate_ = sample;
+            return false;
+        }
+        while (!samples_.empty() && samples_.back().stamp >= jumpCandidate_->stamp)
+            samples_.pop_back();
+        samples_.push_back(*jumpCandidate_);
+    }
+    jumpCandidate_.reset();
 
     samples_.push_back(sample);
-    if (samples_.size() > capacity_)
+    while (samples_.size() > capacity_)
         samples_.pop_front();
     return true;
 }
@@ -86,11 +114,19 @@ ImuStatistics ImuBuffer::statistics(double from, double to) const
     return result;
 }
 
-double ImuBuffer::meanSamplePeriod() const
+double ImuBuffer::medianSamplePeriod() const
 {
     if (samples_.size() < 2)
         return 0.0;
-    return (samples_.back().stamp - samples_.front().stamp) / static_cast<double>(samples_.size() - 1);
+    std::vector<double> intervals(std::min(samples_.size() - 1, kMaxNumIntervals));
+    for (std::size_t i = 0; i < intervals.size(); ++i)
+    {
+        const std::size_t index = samples_.size() - 1 - i;
+        intervals[i] = samples_[index].stamp - samples_[index - 1].stamp;
+    }
+    const auto middle = intervals.begin() + static_cast<std::ptrdiff_t>(intervals.size() / 2);
+    std::nth_element(intervals.begin(), middle, intervals.end());
+    return *middle;
 }
 
 } // namespace dmsa

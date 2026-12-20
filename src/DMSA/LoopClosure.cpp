@@ -105,6 +105,19 @@ SurfaceMatch matchSurfaces(const Keyframe &latest, const Pose &latestToReference
     return {numMatches / static_cast<double>(latest.points.size()), solver.eigenvalues()(0)};
 }
 
+/// Merges the keyframes around the reference. Keyframes behind a tracking loss are excluded, because their pose relative
+/// to the reference is unreliable.
+Keyframe makeSubmap(const KeyframeMap &map, int referenceId, int numBefore, int numAfter)
+{
+    int firstId = referenceId;
+    while (firstId > 0 && referenceId - firstId < numBefore && map.at(firstId).isConnected)
+        --firstId;
+    int lastId = referenceId;
+    while (lastId + 1 < map.size() && lastId - referenceId < numAfter && map.at(lastId + 1).isConnected)
+        ++lastId;
+    return mergeKeyframes(map, firstId, lastId, referenceId);
+}
+
 double travelledDistance(const KeyframeMap &map, int firstId, int lastId)
 {
     double distance = 0.0;
@@ -166,9 +179,8 @@ std::optional<std::vector<Pose>> LoopClosure::detectAndOptimize(const KeyframeMa
 std::optional<PoseGraphEdge> LoopClosure::registerLatestKeyframe(const KeyframeMap &map, int candidateId) const
 {
     const int latestId = map.size() - 1;
-    const Keyframe reference = mergeKeyframes(map, std::max(0, candidateId - kSubmapRadius),
-                                              std::min(latestId, candidateId + kSubmapRadius), candidateId);
-    Keyframe latest = mergeKeyframes(map, std::max(0, latestId - 2 * kSubmapRadius), latestId, latestId);
+    const Keyframe reference = makeSubmap(map, candidateId, kSubmapRadius, kSubmapRadius);
+    Keyframe latest = makeSubmap(map, latestId, 2 * kSubmapRadius, 0);
     const Pose initialPose = latest.pose;
     const float gridSize = std::max(reference.gridSize, latest.gridSize);
 

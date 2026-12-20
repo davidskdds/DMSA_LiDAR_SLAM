@@ -30,7 +30,8 @@ struct Keyframe
     /// Gravity vector in the IMU frame. Empty if there were no plausible IMU measurements.
     std::optional<Eigen::Vector3d> measuredGravity;
 
-    /// Pose relative to the previous keyframe as it was estimated by the odometry. It is never changed afterwards.
+    /// Pose relative to the previous keyframe as it was estimated by the odometry. It is not changed by the keyframe
+    /// optimisation, but replaced after a loop closure.
     Pose odometryFromPrevious;
 
     /// False if the tracking was lost before, hence the pose relative to the previous keyframe is unreliable.

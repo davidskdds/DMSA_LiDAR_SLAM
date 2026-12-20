@@ -28,6 +28,7 @@ constexpr const char *kWorldFrame = "map";
 constexpr double kStandardGravity = 9.80665; ///< [m/s^2]
 constexpr int kMapPublishInterval = 20;      ///< [scans]
 constexpr int kStatusInterval = 50;          ///< [scans]
+constexpr int kMaxDamagedScansAtStart = 10;  ///< more errors are caused by a wrong configuration
 
 std::vector<std::string> splitIntoWords(const std::string &text)
 {
@@ -204,7 +205,29 @@ void DmsaSlamRos::loadParameters()
 void DmsaSlamRos::run()
 {
     startTime_ = ros::WallTime::now();
+    try
+    {
+        processBags();
+    }
+    catch (...)
+    {
+        saveResults();
+        throw;
+    }
 
+    if (numProcessedScans_ == 0)
+        ROS_ERROR("No pose was estimated, check the topics and the sensor type");
+    saveResults();
+    publishMap();
+    ROS_INFO("Processing of rosbags/s finished . . .");
+
+    // Keep the node alive, so that the map can be inspected in RViz.
+    if (!exitWhenFinished_)
+        ros::spin();
+}
+
+void DmsaSlamRos::processBags()
+{
     for (const std::string &bagFile : bagFiles_)
     {
         ROS_INFO_STREAM("Processing " << bagFile);
@@ -224,16 +247,6 @@ void DmsaSlamRos::run()
 
     if (const auto result = slam_->finish())
         handleResult(*result);
-
-    if (numProcessedScans_ == 0)
-        ROS_ERROR("No pose was estimated, check the topics and the sensor type");
-    saveResults();
-    publishMap();
-    ROS_INFO("Processing of rosbags/s finished . . .");
-
-    // Keep the node alive, so that the map can be inspected in RViz.
-    if (!exitWhenFinished_)
-        ros::spin();
 }
 
 bool DmsaSlamRos::processBag(const rosbag::Bag &bag)
@@ -242,17 +255,32 @@ bool DmsaSlamRos::processBag(const rosbag::Bag &bag)
     if (config_.useImu)
         topics.push_back(imuTopic_);
 
-    rosbag::View view(bag, rosbag::TopicQuery(topics));
-    for (const rosbag::MessageInstance &message : view)
+    // Reading a damaged file throws an exception.
+    try
     {
-        if (!ros::ok())
-            return false;
-        if (const auto imuMessage = message.instantiate<sensor_msgs::Imu>())
-            handleImu(*imuMessage);
-        else if (const auto cloudMessage = message.instantiate<sensor_msgs::PointCloud2>())
-            handlePointCloud(*cloudMessage);
-        else
-            ROS_WARN_STREAM_ONCE("Messages of type " << message.getDataType() << " are not supported");
+        rosbag::View view(bag, rosbag::TopicQuery(topics));
+        for (const rosbag::MessageInstance &message : view)
+        {
+            if (!ros::ok())
+                return false;
+            try
+            {
+                if (const auto imuMessage = message.instantiate<sensor_msgs::Imu>())
+                    handleImu(*imuMessage);
+                else if (const auto cloudMessage = message.instantiate<sensor_msgs::PointCloud2>())
+                    handlePointCloud(*cloudMessage);
+                else
+                    ROS_WARN_STREAM_ONCE("Messages of type " << message.getDataType() << " are not supported");
+            }
+            catch (const ros::serialization::StreamOverrunException &exception)
+            {
+                ROS_WARN_STREAM("Message on " << message.getTopic() << " is skipped: " << exception.what());
+            }
+        }
+    }
+    catch (const ros::Exception &exception)
+    {
+        ROS_ERROR_STREAM("Rosbag " << bag.getFileName() << " is damaged, the rest is skipped: " << exception.what());
     }
     return true;
 }
@@ -271,7 +299,19 @@ void DmsaSlamRos::handleImu(const sensor_msgs::Imu &message)
 
 void DmsaSlamRos::handlePointCloud(const sensor_msgs::PointCloud2 &message)
 {
-    auto scan = decoder_->decode(message);
+    std::optional<dmsa::LidarScan> scan;
+    try
+    {
+        scan = decoder_->decode(message);
+        ++numDecodedScans_;
+    }
+    catch (const std::runtime_error &exception)
+    {
+        ++numDamagedScans_;
+        if (numDecodedScans_ == 0 && numDamagedScans_ >= kMaxDamagedScansAtStart)
+            throw;
+        ROS_WARN_STREAM("Point cloud is skipped: " << exception.what());
+    }
     if (!scan)
         return;
     if (const auto result = slam_->addScan(std::move(*scan)))
@@ -335,6 +375,9 @@ void DmsaSlamRos::publishMap() const
 
 void DmsaSlamRos::saveResults() const
 {
+    // Do not overwrite previous results with empty files.
+    if (numProcessedScans_ == 0)
+        return;
     try
     {
         dmsa::writeTumFile(resultDirectory_ + "/Poses.txt", slam_->trajectory());

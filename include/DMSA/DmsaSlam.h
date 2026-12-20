@@ -86,12 +86,20 @@ private:
     void handleScanGap(const LidarScan &scan);
 
     void initializeImuBias(double windowEnd);
+    /// The orientation relative to gravity can only be determined for the first pose of the map, hence the mapping must
+    /// not start without IMU measurements. If there are none after some scans, the IMU is not used at all.
+    /// @return true if the current scan must be skipped
+    bool waitForFirstImuData();
     std::optional<WindowImuData> preintegrateImu(const ContinuousTrajectory &trajectory) const;
     void predictTrajectory(ContinuousTrajectory &trajectory, const std::optional<WindowImuData> &imuData) const;
     Eigen::Matrix3d initialOrientation(const ContinuousTrajectory &trajectory) const;
 
     /// @param scale factor for search radius and voxel size, larger than one to recover the tracking
     StaticPointSelection selectStaticPoints(const ContinuousTrajectory &trajectory, float scale);
+    /// Coarse to fine registration with a larger radius of convergence. Both arguments are only changed if the overlap
+    /// is sufficient afterwards.
+    void recoverTracking(ContinuousTrajectory &trajectory, StaticPointSelection &staticPoints,
+                         const std::optional<WindowImuData> &imuData);
     float overlapRadius() const;
     OptimizationSummary optimizeWindow(ContinuousTrajectory &trajectory, const std::vector<LidarPoint> &staticPoints,
                                        const std::optional<WindowImuData> &imuData, double gridFactor) const;
@@ -118,6 +126,8 @@ private:
 
     ImuBuffer imuBuffer_;
     bool isImuBiasInitialized_ = false;
+    bool isImuRejectionReported_ = false;
+    int numScansWithoutImu_ = 0; ///< at the beginning of the sequence
     Eigen::Vector3d gyroscopeBias_ = Eigen::Vector3d::Zero();
     Eigen::Vector3d accelerometerBias_ = Eigen::Vector3d::Zero();
 

@@ -132,6 +132,28 @@ TEST(LoopClosure, CorrectsDrift)
     EXPECT_FALSE(loopClosure.detectAndOptimize(map, 20).has_value()) << "no repeated search";
 }
 
+TEST(LoopClosure, ReconnectsTheMapAfterTrackingLoss)
+{
+    // Only the latest keyframe was added after the loss, the previous ones have a different error.
+    const Eigen::Vector3d halfSize(4.0, 3.0, 1.5);
+    const Eigen::Vector3d error(1.0, -0.6, 0.2);
+    KeyframeMap map(5);
+    for (int i = 0; i < 15; ++i)
+    {
+        const Pose truePose(Eigen::Matrix3d::Identity(), {0.1 * i, 0.0, 0.0});
+        const bool isLost = i == 14;
+        Keyframe keyframe = makeRoomKeyframe(truePose, Pose(truePose.rotation, truePose.translation +
+                                                            (isLost ? error : Eigen::Vector3d::Zero())),
+                                             halfSize, static_cast<unsigned>(i));
+        keyframe.isConnected = !isLost;
+        map.add(keyframe);
+    }
+    LoopClosure loopClosure{LoopClosureSettings()};
+    const auto poses = loopClosure.detectAndOptimize(map, 14);
+    ASSERT_TRUE(poses.has_value());
+    EXPECT_LT((poses->back().translation - Eigen::Vector3d(1.4, 0.0, 0.0)).norm(), 0.03);
+}
+
 TEST(LoopClosure, RejectsAmbiguousAndDistantCandidates)
 {
     // Without visible ends, the position along a corridor is not observable.

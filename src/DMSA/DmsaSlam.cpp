@@ -43,6 +43,8 @@ constexpr float kMinOverlapRadius = 0.15f;
 constexpr int kNumRecentKeyframes = 15;
 /// All linked keyframes are optimised if this number of keyframes was added since the last time.
 constexpr int kFullOptimizationInterval = 10;
+/// The IMU is not used if there are no measurements for this number of scans at the beginning.
+constexpr int kMaxScansWithoutImu = 20;
 /// After this number of lost scans a keyframe is added, so that the mapping can continue in unknown areas.
 constexpr int kMaxLostScans = 5;
 
@@ -73,7 +75,12 @@ DmsaSlam::DmsaSlam(const Config &config)
 void DmsaSlam::addImuMeasurement(ImuSample sample)
 {
     sample.stamp += config_.timeshiftLidar2Imu;
-    imuBuffer_.add(sample);
+    if (!imuBuffer_.add(sample) && !isImuRejectionReported_)
+    {
+        isImuRejectionReported_ = true;
+        std::cerr << "[dmsa] IMU measurement with invalid values or inconsistent stamp " << sample.stamp
+                  << " is ignored, further ones are not reported\n";
+    }
 }
 
 std::optional<FrameResult> DmsaSlam::addScan(LidarScan rawScan)
@@ -117,6 +124,11 @@ std::optional<FrameResult> DmsaSlam::processScan(const LidarScan &rawScan)
     if (config_.useImu && !isImuBiasInitialized_)
         initializeImuBias(trajectory.endStamp());
     const std::optional<WindowImuData> imuData = preintegrateImu(trajectory);
+    if (config_.useImu && !imuData && map_.empty() && waitForFirstImuData())
+    {
+        window_.pop_front();
+        return std::nullopt;
+    }
     predictTrajectory(trajectory, imuData);
 
     FrameResult result;
@@ -125,24 +137,20 @@ std::optional<FrameResult> DmsaSlam::processScan(const LidarScan &rawScan)
     {
         staticPoints = selectStaticPoints(trajectory, 1.0f);
         if (staticPoints.overlap < config_.minTrackingOverlap)
-        {
-            // Coarse to fine registration with a larger radius of convergence.
-            for (const double factor : kRecoveryGridFactors)
-            {
-                const StaticPointSelection coarse =
-                    selectStaticPoints(trajectory, static_cast<float>(factor));
-                optimizeWindow(trajectory, coarse.points, imuData, factor);
-            }
-            staticPoints = selectStaticPoints(trajectory, 1.0f);
-        }
+            recoverTracking(trajectory, staticPoints, imuData);
     }
 
     const ContinuousTrajectory prediction = trajectory;
-    result.optimization = optimizeWindow(trajectory, staticPoints.points, imuData, 1.0);
+    // A few incidental matches would pull the scans towards a wrong pose. In this case, the trajectory is only estimated
+    // from the scans in the window and the IMU.
+    const bool isOverlapSufficient = !map_.empty() && staticPoints.overlap >= config_.minTrackingOverlap;
+    const std::vector<LidarPoint> noStaticPoints;
+    result.optimization =
+        optimizeWindow(trajectory, isOverlapSufficient ? staticPoints.points : noStaticPoints, imuData, 1.0);
 
     // A correct registration does not reduce the overlap with the static points.
     bool isRegistrationPlausible = true;
-    if (!map_.empty() && !staticPoints.points.empty())
+    if (isOverlapSufficient)
     {
         const double optimizedOverlap =
             computeOverlap(windowPositions(trajectory), staticPoints.points, overlapRadius(), config_.numThreads);
@@ -154,8 +162,8 @@ std::optional<FrameResult> DmsaSlam::processScan(const LidarScan &rawScan)
     result.stamp = trajectory.startStamp();
     result.overlap = staticPoints.overlap;
     result.numStaticPoints = static_cast<int>(staticPoints.points.size());
-    result.isTracking = map_.empty() || (isRegistrationPlausible && result.optimization.isUsable() &&
-                                         staticPoints.overlap >= config_.minTrackingOverlap);
+    result.isTracking =
+        map_.empty() || (isOverlapSufficient && isRegistrationPlausible && result.optimization.isUsable());
     numLostScans_ = result.isTracking ? 0 : numLostScans_ + 1;
 
     if (imuData && result.isTracking)
@@ -229,6 +237,15 @@ std::vector<Eigen::Vector3f> DmsaSlam::windowPositions(const ContinuousTrajector
     return result;
 }
 
+bool DmsaSlam::waitForFirstImuData()
+{
+    if (++numScansWithoutImu_ < kMaxScansWithoutImu)
+        return true;
+    std::cerr << "[dmsa] No IMU measurements at the beginning of the sequence, the IMU is not used\n";
+    config_.useImu = false;
+    return false;
+}
+
 void DmsaSlam::initializeImuBias(double windowEnd)
 {
     if (imuBuffer_.empty())
@@ -236,14 +253,20 @@ void DmsaSlam::initializeImuBias(double windowEnd)
 
     const double start = imuBuffer_.oldest().stamp;
     const ImuStatistics statistics = imuBuffer_.statistics(start, std::min(windowEnd, start + kStaticInitializationPeriod));
+    const bool hasEnoughSamples = statistics.numSamples >= kMinStaticSamples;
+    if (!hasEnoughSamples && windowEnd < start + kStaticInitializationPeriod)
+        return; // repeated with the next scan
     isImuBiasInitialized_ = true;
 
-    if (statistics.numSamples >= kMinStaticSamples &&
-        statistics.meanAngularVelocity.norm() < kMaxStaticAngularVelocity &&
+    if (hasEnoughSamples && statistics.meanAngularVelocity.norm() < kMaxStaticAngularVelocity &&
         statistics.angularVelocityDeviation < kMaxStaticAngularDeviation)
     {
         gyroscopeBias_ = statistics.meanAngularVelocity;
         std::cerr << "[dmsa] Gyroscope bias from static period: " << gyroscopeBias_.transpose() << " rad/s\n";
+    }
+    else if (!hasEnoughSamples)
+    {
+        std::cerr << "[dmsa] Too few IMU measurements, the gyroscope bias is initialised with zero\n";
     }
     else
     {
@@ -263,7 +286,7 @@ std::optional<DmsaSlam::WindowImuData> DmsaSlam::preintegrateImu(const Continuou
     const double timeStep = interval / numSteps;
 
     // The configured noise refers to the measurement rate of the sensor. It is converted to the integration rate.
-    const double samplePeriod = std::max(imuBuffer_.meanSamplePeriod(), timeStep);
+    const double samplePeriod = std::max(imuBuffer_.medianSamplePeriod(), timeStep);
     const double noiseScale = samplePeriod / timeStep;
     const Eigen::Matrix3d gyroscopeCovariance =
         noiseScale * config_.sigmaGyr * config_.sigmaGyr * Eigen::Matrix3d::Identity();
@@ -383,6 +406,25 @@ StaticPointSelection DmsaSlam::selectStaticPoints(const ContinuousTrajectory &tr
                                    scale * overlapRadius(), 0.5f * scale * windowGridSize(),
                                    config_.closestKKeyframesAsStaticPoints, config_.distStaticPointsKeyframe,
                                    config_.numThreads, randomGenerator_);
+}
+
+void DmsaSlam::recoverTracking(ContinuousTrajectory &trajectory, StaticPointSelection &staticPoints,
+                               const std::optional<WindowImuData> &imuData)
+{
+    ContinuousTrajectory candidate = trajectory;
+    for (const double factor : kRecoveryGridFactors)
+    {
+        const StaticPointSelection coarse = selectStaticPoints(candidate, static_cast<float>(factor));
+        if (!optimizeWindow(candidate, coarse.points, imuData, factor).isUsable())
+            return;
+    }
+
+    // Without sufficient overlap, the prediction is more reliable than the registration.
+    StaticPointSelection candidatePoints = selectStaticPoints(candidate, 1.0f);
+    if (candidatePoints.overlap < config_.minTrackingOverlap)
+        return;
+    trajectory = candidate;
+    staticPoints = std::move(candidatePoints);
 }
 
 OptimizationSummary DmsaSlam::optimizeWindow(ContinuousTrajectory &trajectory,
@@ -547,6 +589,8 @@ void DmsaSlam::closeLoop(int oldestLinkedId)
         return;
     const Eigen::Vector3d previousPosition = map_.latest().pose.translation;
     updateKeyframePoses(0, *poses);
+    // Otherwise the next keyframe optimisation would pull the keyframes back to the poses before the correction.
+    map_.resetOdometry();
     std::cerr << "[dmsa] Loop closed, correction of the current position: "
               << (map_.latest().pose.translation - previousPosition).norm() << " m\n";
 }

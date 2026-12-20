@@ -47,7 +47,41 @@ TEST(ImuBuffer, RejectsInvalidMeasurementsAndLimitsItsSize)
     EXPECT_DOUBLE_EQ(buffer.oldest().stamp, 2.0);
     EXPECT_FALSE(buffer.add({4.0, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()}));
     EXPECT_FALSE(buffer.add({5.0, Eigen::Vector3d::Constant(std::nan("")), Eigen::Vector3d::Zero()}));
-    EXPECT_DOUBLE_EQ(buffer.meanSamplePeriod(), 1.0);
+    EXPECT_DOUBLE_EQ(buffer.medianSamplePeriod(), 1.0);
+}
+
+TEST(ImuBuffer, GapsDoNotChangeTheSamplePeriod)
+{
+    ImuBuffer buffer;
+    for (int i = 0; i < 200; ++i)
+        buffer.add({0.01 * i + (i < 100 ? 0.0 : 500.0), Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()});
+    EXPECT_NEAR(buffer.medianSamplePeriod(), 0.01, 1e-6);
+}
+
+TEST(ImuBuffer, RecoversFromCorruptStampsAndJumps)
+{
+    ImuBuffer buffer;
+    const auto add = [&buffer](double stamp) {
+        return buffer.add({stamp, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()});
+    };
+    for (int i = 0; i < 10; ++i)
+        add(100.0 + 0.01 * i);
+
+    // single stamps from the future and from the past
+    add(9000.0);
+    EXPECT_FALSE(add(100.10));
+    EXPECT_TRUE(add(100.11));
+    EXPECT_EQ(buffer.size(), 12u);
+    EXPECT_DOUBLE_EQ(buffer.latest().stamp, 100.11);
+    EXPECT_FALSE(add(0.0));
+    EXPECT_TRUE(add(100.12));
+    EXPECT_EQ(buffer.size(), 13u);
+
+    // an earlier recording follows
+    for (int i = 0; i < 10; ++i)
+        add(50.0 + 0.01 * i);
+    EXPECT_EQ(buffer.size(), 10u);
+    EXPECT_DOUBLE_EQ(buffer.oldest().stamp, 50.0);
 }
 
 TEST(ImuPreintegration, ConstantAccelerationAndRotation)

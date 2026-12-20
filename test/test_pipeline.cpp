@@ -45,7 +45,7 @@ ImuSample trueImu(double stamp, const Eigen::Vector3d &gyroscopeBias)
     return sample;
 }
 
-LidarScan simulateScan(double start)
+LidarScan simulateScan(double start, const Eigen::Vector3d &roomHalfSize = kRoomHalfSize)
 {
     LidarScan scan;
     constexpr int kNumRings = 16;
@@ -61,7 +61,7 @@ LidarScan simulateScan(double start)
             const Eigen::Vector3d direction(std::cos(elevation) * std::cos(azimuth),
                                             std::cos(elevation) * std::sin(azimuth), std::sin(elevation));
             const double range =
-                dmsa_test::castRayInRoom(pose.translation, pose.rotation * direction, kRoomHalfSize);
+                dmsa_test::castRayInRoom(pose.translation, pose.rotation * direction, roomHalfSize);
             scan.points.push_back({(range * direction).cast<float>(), ring, stamp});
         }
     }
@@ -141,9 +141,78 @@ TEST(DmsaSlam, IsReproducible)
         EXPECT_EQ(first.trajectory[i].pose.translation, second.trajectory[i].pose.translation);
 }
 
-TEST(DmsaSlam, SurvivesInvalidInput)
+TEST(DmsaSlam, AlignsTheMapWithGravityIfTheImuStartsLate)
+{
+    // The sensor is tilted, the first IMU measurement is available after one second.
+    const Eigen::Matrix3d tilt = expSo3({0.5, -0.3, 0.0});
+    const Eigen::Vector3d bias(0.02, -0.01, 0.03);
+    DmsaSlam slam(testConfig());
+    double imuStamp = kStart + 1.0;
+    for (int i = 0; i < 25; ++i)
+    {
+        const double scanStart = kStart + kScanPeriod * i;
+        for (; imuStamp < scanStart + kScanPeriod; imuStamp += 0.005)
+            slam.addImuMeasurement({imuStamp, tilt.transpose() * Eigen::Vector3d(0.0, 0.0, 9.805), bias});
+        LidarScan scan;
+        // sensor at rest, the measurements are rotated into the tilted frame
+        const LidarScan levelScan = simulateScan(kStart);
+        for (LidarPoint point : levelScan.points)
+        {
+            point.position = tilt.transpose().cast<float>() * point.position;
+            point.stamp += scanStart - kStart;
+            scan.points.push_back(point);
+        }
+        slam.addScan(scan);
+    }
+    slam.finish();
+    const auto trajectory = slam.trajectory();
+    ASSERT_GT(trajectory.size(), 5u);
+    for (const StampedPose &entry : trajectory)
+    {
+        EXPECT_LT((entry.pose.rotation.row(2) - tilt.row(2)).norm(), 0.01);
+        EXPECT_LT(entry.pose.translation.norm(), 0.02);
+    }
+    EXPECT_LT((slam.gyroscopeBias() - bias).norm(), 1e-3) << "static period after the first measurements";
+}
+
+TEST(DmsaSlam, ContinuesWithoutImuIfThereAreNoMeasurements)
 {
     DmsaSlam slam(testConfig());
+    for (int i = 0; i < 30; ++i)
+        slam.addScan(simulateScan(kStart + kScanPeriod * i));
+    slam.finish();
+    EXPECT_GT(slam.trajectory().size(), 5u);
+}
+
+TEST(DmsaSlam, DoesNotMoveIfTheSurroundingsAreUnknown)
+{
+    // The sensor stands still. After a pause, the surroundings are completely different.
+    DmsaSlam slam(testConfig());
+    double imuStamp = kStart - 0.2;
+    int numLostScans = 0;
+    for (int i = 0; i < 20; ++i)
+    {
+        const bool isKnown = i < 9;
+        const double scanStart = kStart + kScanPeriod * i + (isKnown ? 0.0 : 3.0);
+        for (; imuStamp < scanStart + kScanPeriod; imuStamp += 0.005)
+            slam.addImuMeasurement({imuStamp, {0.0, 0.0, 9.805}, Eigen::Vector3d::Zero()});
+        LidarScan scan = simulateScan(kStart, isKnown ? kRoomHalfSize : Eigen::Vector3d(7.6, 5.6, 3.4));
+        for (LidarPoint &point : scan.points)
+            point.stamp += scanStart - kStart;
+        const auto result = slam.addScan(scan);
+        numLostScans += result && !result->isTracking ? 1 : 0;
+    }
+    slam.finish();
+    EXPECT_GT(numLostScans, 0);
+    for (const StampedPose &entry : slam.trajectory())
+        EXPECT_LT(entry.pose.translation.norm(), 0.05) << entry.stamp - kStart;
+}
+
+TEST(DmsaSlam, SurvivesInvalidInput)
+{
+    Config config = testConfig();
+    config.useImu = false;
+    DmsaSlam slam(config);
     LidarScan corrupt = simulateScan(kStart + 0.3);
     corrupt.points[0].position.setConstant(std::numeric_limits<float>::quiet_NaN());
     corrupt.points[1].position.setConstant(std::numeric_limits<float>::infinity());

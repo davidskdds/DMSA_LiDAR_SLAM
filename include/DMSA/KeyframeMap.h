@@ -49,6 +49,9 @@ public:
     /// Overwrites the poses of consecutive keyframes, beginning with firstId.
     void setPoses(int firstId, const std::vector<Pose> &poses);
 
+    /// Replaces all odometry measurements by the current relative poses.
+    void resetOdometry();
+
     /// Selects points of the active keyframes with the largest overlap. Only points that are visible from the position
     /// and close to the scan are used.
     /// @param scanPositions points of the current scans in the world frame

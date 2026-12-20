@@ -39,7 +39,8 @@ class ImuBuffer
 public:
     explicit ImuBuffer(std::size_t capacity = 10000) : capacity_(capacity) {}
 
-    /// Adds a measurement. Measurements that are not finite or not newer than the latest one are rejected.
+    /// Adds a measurement. Measurements that are not finite or not newer than the latest one are rejected. If the time
+    /// jumps back permanently, the measurements with stamps from the future are removed instead.
     /// @return true if the measurement was added
     bool add(const ImuSample &sample);
 
@@ -50,8 +51,8 @@ public:
     /// Statistics of all measurements in [from, to].
     ImuStatistics statistics(double from, double to) const;
 
-    /// Mean time between two measurements or 0 if it is unknown.
-    double meanSamplePeriod() const;
+    /// Median time between the latest measurements or 0 if it is unknown. It is not affected by gaps.
+    double medianSamplePeriod() const;
 
     bool empty() const { return samples_.empty(); }
     std::size_t size() const { return samples_.size(); }
@@ -63,6 +64,7 @@ private:
 
     std::size_t capacity_;
     std::deque<ImuSample> samples_;
+    std::optional<ImuSample> jumpCandidate_; ///< rejected measurement that could be the beginning of a jump in time
 };
 
 } // namespace dmsa

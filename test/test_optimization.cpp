@@ -335,6 +335,35 @@ TEST(KeyframeProblem, OptimizationRecoversPosesFarFromTheOrigin)
     }
 }
 
+TEST(KeyframeProblem, IgnoresOdometryAfterTrackingLoss)
+{
+    // The last two keyframes are displaced, the odometry measurement contains the same error.
+    std::vector<Keyframe> keyframes = makeKeyframes(4);
+    const Eigen::Vector3d expected = keyframes[2].pose.translation;
+    const Eigen::Vector3d error(0.06, -0.05, 0.04);
+    keyframes[2].pose.translation += error;
+    keyframes[3].pose.translation += error;
+    keyframes[2].odometryFromPrevious = keyframes[1].pose.inverse() * keyframes[2].pose;
+    keyframes[2].isConnected = false;
+
+    std::vector<const Keyframe *> pointers;
+    for (const Keyframe &keyframe : keyframes)
+        pointers.push_back(&keyframe);
+    KeyframeProblemSettings settings;
+    settings.pointSets.voxelSizes = {0.4f, 1.0f};
+    settings.useOdometry = true;
+    settings.odometryWeight = 1000.0;
+    OptimizerSettings optimizerSettings;
+    optimizerSettings.maxIterations = 50;
+    KeyframeProblem problem(pointers, settings);
+    DmsaOptimizer(optimizerSettings).optimize(problem);
+    EXPECT_LT((problem.worldPoses()[2].translation - expected).norm(), 0.01);
+
+    problem.setPoses(applyIncrement(problem.poses(), 0.01 * Eigen::VectorXd::Random(18)));
+    problem.buildPointSets();
+    expectConsistentDerivatives(problem, applyIncrement(problem.poses(), 0.01 * Eigen::VectorXd::Random(18)));
+}
+
 TEST(KeyframeProblem, SplitsOppositeNormals)
 {
     std::vector<Eigen::Vector3f> normals;

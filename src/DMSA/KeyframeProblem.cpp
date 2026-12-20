@@ -290,7 +290,7 @@ double KeyframeProblem::cost() const
     {
         if (settings_.useGravity)
             result += gravityFactor * gravityError(i).squaredNorm();
-        if (settings_.useOdometry)
+        if (settings_.useOdometry && keyframes_[i]->isConnected)
             result += odometryFactor * odometryError(i).squaredNorm();
     }
     return result;
@@ -376,6 +376,8 @@ void KeyframeProblem::linearizeOdometry(NormalEquations &equations) const
     const double factor = settings_.odometryWeight / (settings_.odometryDeviation * settings_.odometryDeviation);
     for (std::size_t i = 1; i < poses_.size(); ++i)
     {
+        if (!keyframes_[i]->isConnected)
+            continue; // the relative pose is unreliable
         const Pose &previous = poses_[i - 1];
         const Pose &current = poses_[i];
         const Eigen::Matrix<double, 6, 1> error = odometryError(i);

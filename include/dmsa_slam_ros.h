@@ -35,8 +35,11 @@ private:
     void loadParameters();
     /// @return false if the processing was interrupted
     bool processBag(const rosbag::Bag &bag);
+    void processBags();
 
     void handleImu(const sensor_msgs::Imu &message);
+    /// Skips damaged messages.
+    /// @throws std::runtime_error if the first messages cannot be decoded, e.g. because of a wrong sensor type
     void handlePointCloud(const sensor_msgs::PointCloud2 &message);
     void handleResult(const dmsa::FrameResult &result);
 
@@ -60,6 +63,8 @@ private:
     std::unique_ptr<PointCloudDecoder> decoder_;
     std::unique_ptr<dmsa::DmsaSlam> slam_;
 
+    int numDecodedScans_ = 0;
+    int numDamagedScans_ = 0;
     int numProcessedScans_ = 0;
     double processedDuration_ = 0.0; ///< duration of the processed data [s]
     double firstStamp_ = -1.0;
