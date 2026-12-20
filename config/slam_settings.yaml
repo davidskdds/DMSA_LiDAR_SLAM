@@ -1,79 +1,120 @@
-## SLAM setting ##
+## SLAM settings ##
+# All lengths are in metres, times in seconds and angles in radians.
 
 ## GENERAL
 
-# downsampling settings
+# maximum number of CPU threads, the result does not depend on it
+num_threads: 4
+# the same seed leads to the same result
+random_seed: 42
+
+# intermediate results are saved after this number of scans (0: only at the end)
+save_interval: 200
+# true: the node stops after the processing / false: the node keeps running to inspect the map in RViz
+exit_when_finished: false
+
+## DOWNSAMPLING
+
+# The voxel size is decreased from 0.4 until a scan has at least this number of points. If there are more points, only
+# the closest ones are kept.
 max_num_points_per_scan: 3000
-min_distance_ds: 30.0
+# All points within this distance are kept, even if the maximum number of points is exceeded. With 0.0, the maximum is a
+# hard limit. Larger values, e.g. 30.0, are slightly more accurate but considerably slower.
+min_distance_ds: 0.0
+# lower limit for the voxel size, small values are required in narrow environments
+min_grid_size: 0.07
 
-# points with a smaller distance are removed
+# points outside of this range are removed
 min_dist: 0.1
+max_dist: 300.0
 
-# minimum number of points for valid gaussian
-min_num_points_gauss: 10
+## POINT SETS
 
-# keyframe conditions
-dist_new_keyframe: 5.0
-min_overlap_new_keyframe: 0.75
+# voxel sizes for the point sets relative to the voxel size of the downsampling
+grid_size_1_factor: 2.0
+grid_size_2_factor: 5.0
+# influence of the planarity on the weight of a point set (0: all sets have the same weight)
+planarity_exponent: 0.0
 
-## SLIDING WINDOW CONTINOUS TRAJECTORY SETTINGS
+## SLIDING WINDOW OPTIMIZATION (CONTINUOUS TRAJECTORY)
 
-# number of iterations
-num_iter_sliding_window_optim: 10
-
-# number of clouds for submap optimization 5-10
+# number of scans in the sliding window, 5-10
 num_clouds_submap: 5
-
-# number of control poses for sliding window continuous trajectory
+# number of control poses of the continuous trajectory
 num_control_poses: 6
+# time resolution of the trajectory and of the IMU integration
+dt_res: 0.001
+# the sliding window is restarted after longer gaps between scans
+max_scan_gap: 1.0
 
-# imu weight in sliding window optimization
-imu_factor_weight_submap: 0.001
-
-# gains in optimization
-alpha_sliding_window_imu: 0.07
-alpha_sliding_window_no_imu: 0.2
-
-# maximum step size in optimization
-max_step_sliding_window_imu: 0.01
+# minimum number of points in a voxel
+min_num_points_gauss: 10
+# maximum number of iterations
+num_iter_sliding_window_optim: 10
+# stop if the norm of the step is smaller
+epsilon_sliding_window_opt: 0.00001
+# gain, 1.0 is a full Levenberg-Marquardt step
+alpha_sliding_window_imu: 1.0
+alpha_sliding_window_no_imu: 0.7
+# maximum change between consecutive control poses per iteration
+max_step_sliding_window_imu: 0.05
 max_step_sliding_window_no_imu: 0.3
 
+## IMU (sensor specific parameters are defined in the configuration of the sensor)
+
+# weight of the IMU measurements in the sliding window optimization
+imu_factor_weight_submap: 0.1
+# gains of the online bias estimation per scan (0: disabled)
+gyro_bias_gain: 0.02
+acc_bias_gain: 0.0
+# local gravity
+gravity_norm: 9.805
+
+## KEYFRAMES
+
+# a new keyframe is added if the distance is larger or the overlap with the map is smaller
+dist_new_keyframe: 5.0
+min_overlap_new_keyframe: 0.75
+# the tracking is considered as lost if the overlap is smaller
+min_tracking_overlap: 0.15
+
+# number of keyframes with the largest overlap that are used as static points, and their maximum distance
 closest_k_keyframes_as_static_points: 3
+dist_static_points_keyframe: 30.0
+# number of latest keyframes that are used for tracking and optimization
+last_n_keyframes_for_optim: 100
 
 ## KEYFRAME OPTIMIZATION
 
 # true: keyframes will be optimized / false: no keyframe optimization
 optimize_sliding_window_keyframes: true
-
-# minimum number of points in voxel to use set in optimization
+# minimum number of points in a voxel
 min_num_points_gauss_key: 10
-
-# gain in optimization
-alpha_keyframe_optim: 0.2
-
-# number of iterations
+# maximum number of iterations
 num_iter_keyframe_optim: 50
-
-# epsilon for stop condition in keyframe optimization
+# gain, 1.0 is a full Levenberg-Marquardt step
+alpha_keyframe_optim: 0.7
+# maximum change between consecutive keyframes per iteration
+max_step_keyframe_optim: 0.01
+# stop if the norm of the step is smaller
 epsilon_keyframe_opt: 0.0001
 
 # activate / deactivate gravity and odometry factor
 use_gravity_term_in_keyframe_opt: true
-use_odometry_term_in_keyframe_opt: false
-
-# balacing weights on the factors
+use_odometry_term_in_keyframe_opt: true
+# weights of the factors
 balancing_factor_gravity: 1.0
 balancing_factor_odometry: 1000.0
-
-# defines keyframe buffer size
-last_n_keyframes_for_optim: 100
-dist_static_points_keyframe: 30.0
-
-
-# discard submap gravity estimates that are not plausible
+# gravity measurements are ignored if their norm differs more from gravity_norm [m/s^2]
 gravity_outlier_thresh: 1.0
+
+## LOOP CLOSURE
+
+use_loop_closure: true
+# maximum distance between the current and the previous position
+loop_search_radius: 5.0
+# required overlap after the registration
+loop_min_overlap: 0.6
 
 # set to true if the unit of acceleration measurements in imu messages is g (livox)
 acceleration_in_g: false
-
-

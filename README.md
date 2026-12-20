@@ -47,11 +47,13 @@ If you use DMSA-SLAM in an academic work, please cite:
 
 - [Run](#run)
 
+- [Code Structure](#code-structure)
+
 - [Generate Dense Point Cloud](#generate-dense-point-cloud)
 
 
 ## Preface
-The package is primarily designed as an offline mapping module and the default parameters are optimized towards robustness and accuracy. The processing speed is highly dependent on the hardware used and the data acquisition environment. Typical processing times are 2-3 times the recording time.
+The package is primarily designed as an offline mapping module and the default parameters are optimized towards robustness and accuracy. The processing speed is highly dependent on the hardware used and the data acquisition environment. The processing time is close to the recording time with 4 threads on a desktop computer, but sections in narrow or complex environments take longer. Indoor sequences with a dense environment take longer. The number of points per scan is limited to `max_num_points_per_scan`. For a slightly higher accuracy at the cost of a considerably longer processing time, set `min_distance_ds: 30.0`, so that all points within 30 m are kept.
 
 **Note:** In order to publish the software under the MIT license, a different type of interpolation was used to calculate the dense trajectory poses, in contrast to the published [paper](https://arxiv.org/abs/2402.19044). While [Cubic Hermitian spline interpolation](https://github.com/ttk592/spline) was used for the results published in the paper, in the published software [Barycentric Rational interpolation](https://live.boost.org/doc/libs/1_72_0/libs/math/doc/html/math_toolkit/barycentric.html) is used. This change and the continuous development of the software may lead to minor deviations in accuracy compared to the published results.
 
@@ -105,9 +107,16 @@ For these datasets, configurations are provided as launch files in this package 
 ### 4. Compile
 `cd .. && catkin_make`
 
+The package is compiled with optimisations (`Release`) by default.
+
+### 5. Run the unit tests (optional)
+`catkin_make run_tests_dmsa_slam_ros && catkin_test_results`
+
 
 ## Setup
-The main SLAM settings are defined in `config/slam_settings.yaml` and should not have to be adjusted.
+The main SLAM settings are defined in `config/slam_settings.yaml` and should not have to be adjusted. All parameters are described in this file. Parameters that are unknown to the software, for example because of a typing error, are reported as a warning at startup. Invalid values are rejected with an error message.
+
+The number of CPU threads is set with `num_threads`. The result does not depend on this number, and repeated runs with the same data give the same result.
 
 The following changes are made in `config/custom.yaml`, `config/hilti_2022.yaml`, `config/newer_college_ouster_64.yaml` or `config/newer_college_ouster_128.yaml`
 
@@ -131,7 +140,18 @@ The parameter could be set like this:
 
 
 ### 3. LiDAR and IMU Settings (not necessary for benchmark dataset configurations like Hilti and Newer College)
-Regarding the LiDAR the `sensor` type {"hesai","ouster","robosense","velodyne","unknown"} and the `lidar_topic` must be specified in the .yaml file.
+Regarding the LiDAR the `sensor` type and the `lidar_topic` must be specified in the .yaml file. The fields of the point clouds are identified by their names:
+
+| `sensor` | required fields besides x, y, z | stamps |
+|---|---|---|
+| `hesai`, `robosense` | `timestamp`, `ring` | absolute, seconds |
+| `ouster` | `t`, `ring` | relative to the message, nanoseconds |
+| `velodyne` | `time`, `ring` | relative to the message, seconds |
+| `sick` | `ts`, `ring` | relative to the message, seconds |
+| `livoxXYZRTLT_s`, `livoxXYZRTLT_ns` | `timestamp` | absolute, seconds or nanoseconds |
+| `livox_offset_time`, `livox_wei` | `offset_time` or `t` | relative to the message, nanoseconds |
+| `unknown` | - | none, the points are assumed to be equally distributed over the scan duration |
+
 For using an IMU the `imu_topic` and the extrinsics must be specified (see .yaml file). It is also possible to run DMSA-SLAM without IMU data. To do so, set `use_imu: false`.
 
 ## Run
@@ -154,5 +174,17 @@ After the package is started, RViz opens and displays the progress of the proces
 </figure>
 
 
-### Generate Dense Point Cloud
+By default, the node keeps running after the processing, so that the map can be inspected. Set `exit_when_finished: true` to stop it automatically.
+
+## Code Structure
+- `include/DMSA`, `src/DMSA`: SLAM algorithm (library `dmsa_core`), independent of ROS
+  - `DmsaSlam`: processing pipeline from scans and IMU measurements to poses and keyframes
+  - `SlidingWindowProblem`: adjustment of the continuous trajectory of the latest scans
+  - `KeyframeProblem`: adjustment of the keyframe poses
+  - `DmsaOptimizer`: damped Gauss-Newton optimisation of both problems
+  - `LoopClosure`, `PoseGraph`: correction of the accumulated drift
+- `include`, `src`: ROS node, conversion of point cloud messages
+- `test`: unit tests
+
+## Generate Dense Point Cloud
 If the resulting keyframe point cloud is too sparse for your application, the package [dense_cloud_creator](https://github.com/davidskdds/dense_cloud_creator.git) can be used to generate a dense point cloud including all point clouds in the rosbag.

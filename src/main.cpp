@@ -6,24 +6,31 @@
  * this file. If not, please write to: davidskuddis@web.de, or visit: https://opensource.org/license/mit/
  */
 
+#include <cstdio>
+#include <exception>
 #include <iostream>
-#include <iomanip>
-#include <cstdlib>
-#include <sstream>
-#include <vector>
-#include <string>
+
+#include <ros/ros.h>
 
 #include "dmsa_slam_ros.h"
-#include "DMSA/DmsaSlam.h"
 
 int main(int argc, char *argv[])
 {
+    // Scripts monitor the progress in log files. Without this, the output is delayed until the buffer is full.
+    std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
 
     ros::init(argc, argv, "dmsa_slam_ros");
 
-    dmsa_slam_ros SLAM_obj;
-
-    SLAM_obj.spin();
-
+    try
+    {
+        DmsaSlamRos node;
+        node.run();
+    }
+    catch (const std::exception &exception)
+    {
+        // The destruction of the node has already stopped the logging of ROS.
+        std::cerr << "[dmsa] Fatal error: " << exception.what() << std::endl;
+        return 1;
+    }
     return 0;
 }

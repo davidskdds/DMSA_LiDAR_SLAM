@@ -7,7 +7,6 @@ bag_dirs: "/home/david/Rosbags/Livox/test0_2024-05-09-16-30-17.bag"
 result_dir: "/home/david/optim"
 
 # true: live viewer window will open (pcl-viewer), false: no live view
-live_view: true
 
 ## LiDAR SETTINGS
 

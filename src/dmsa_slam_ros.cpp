@@ -1,4 +1,4 @@
-﻿/* Copyright (C) 2024 David Skuddis - All Rights Reserved
+/* Copyright (C) 2024 David Skuddis - All Rights Reserved
  * You may use, distribute and modify this code under the
  * terms of the MIT license.
  *
@@ -7,506 +7,343 @@
  */
 
 #include "dmsa_slam_ros.h"
-#include <ros/console.h>
-#include <iostream>
-#include <thread>
-#include <chrono>
-#include <rosbag/bag.h>
+
+#include <algorithm>
+#include <sstream>
+#include <stdexcept>
+
+#include <geometry_msgs/PoseStamped.h>
+#include <pcl/io/pcd_io.h>
+#include <pcl/point_cloud.h>
+#include <pcl/point_types.h>
+#include <pcl_conversions/pcl_conversions.h>
 #include <rosbag/view.h>
-#include <boost/foreach.hpp>
 
-#define foreach BOOST_FOREACH
+#include "ParameterReader.h"
 
-using namespace Eigen;
-using namespace pcl;
-
-
-dmsa_slam_ros::dmsa_slam_ros()
+namespace
 {
-    ros::NodeHandle nh("~");
 
-    // load parameters
-    std::cout << "Current parameter config:\n";
+constexpr const char *kWorldFrame = "map";
+constexpr double kStandardGravity = 9.80665; ///< [m/s^2]
+constexpr int kMapPublishInterval = 20;      ///< [scans]
+constexpr int kStatusInterval = 50;          ///< [scans]
 
-    nh.getParam("lidar_topic", lidarSubTopicName);
-    nh.getParam("imu_topic", imuSubTopicName);
-    std::cout << "lidar_topic: " << lidarSubTopicName << std::endl;
-    std::cout << "imu_topic: " << imuSubTopicName << std::endl;
-
-    nh.getParam("result_dir", result_dir);
-    std::cout << "result_dir: " << result_dir << std::endl;
-
-    nh.getParam("max_num_points_per_scan", config.max_num_points_per_scan);
-    std::cout << "max_num_points_per_scan: " << config.max_num_points_per_scan << std::endl;
-
-    nh.getParam("min_distance_ds", config.minDistDS);
-    std::cout << "min_distance_ds: " << config.minDistDS << std::endl;
-
-    nh.getParam("min_dist", config.min_dist);
-    std::cout << "min_dist: " << config.min_dist << std::endl;
-
-    nh.getParam("select_best_set_key", config.select_best_set_key);
-    std::cout << "select_best_set_key: " << config.select_best_set_key << std::endl;
-
-    nh.getParam("min_num_points_gauss_key", config.min_num_points_gauss_key);
-    std::cout << "min_num_points_gauss_key: " << config.min_num_points_gauss_key << std::endl;
-
-    nh.getParam("min_num_points_gauss", config.min_num_points_gauss);
-    std::cout << "min_num_points_gauss: " << config.min_num_points_gauss << std::endl;
-
-    std::string bag_dirs;
-    nh.getParam("bag_dirs", bag_dirs);
-    std::cout << "bag_dirs: " << bag_dirs << std::endl;
-
-    bagnames = splitIntoWords(bag_dirs);
-
-    // init transform in imu frame
-    imu2lidar = Matrix4f::Identity();
-
-    Eigen::Quaternionf q;
-    nh.getParam("q_x", q.x());
-    nh.getParam("q_y", q.y());
-    nh.getParam("q_z", q.z());
-    nh.getParam("q_w", q.w());
-    std::cout << "Quaternion from imu frame: " << q << std::endl;
-
-    imu2lidar.block(0, 0, 3, 3) = q.normalized().toRotationMatrix();
-
-    nh.getParam("t_x", imu2lidar(0, 3));
-    nh.getParam("t_y", imu2lidar(1, 3));
-    nh.getParam("t_z", imu2lidar(2, 3));
-
-    std::cout << "Translation from imu frame: " << imu2lidar.block(0, 3, 3, 1) << std::endl;
-    lidar2imu = imu2lidar.inverse();
-
-    nh.getParam("use_gravity_term_in_keyframe_opt", config.use_gravity_term_in_keyframe_opt);
-    std::cout << "use_gravity_term_in_keyframe_opt: " << config.use_gravity_term_in_keyframe_opt << std::endl;
-
-    nh.getParam("use_odometry_term_in_keyframe_opt", config.use_odometry_term_in_keyframe_opt);
-    std::cout << "use_odometry_term_in_keyframe_opt: " << config.use_odometry_term_in_keyframe_opt << std::endl;
-
-    nh.getParam("balancing_factor_gravity", config.balancing_factor_gravity);
-    std::cout << "balancing_factor_gravity: " << config.balancing_factor_gravity << std::endl;
-
-    nh.getParam("balancing_factor_odometry", config.balancing_factor_odometry);
-    std::cout << "balancing_factor_odometry: " << config.balancing_factor_odometry << std::endl;
-
-    nh.getParam("timeshift_lidar2imu", timeshift_to_imu0);
-    std::cout << "timeshift_lidar2imu: " << timeshift_to_imu0 << std::endl;
-
-    nh.getParam("optimize_sliding_window_keyframes", config.optimize_sliding_window_keyframes);
-    std::cout << "optimize_sliding_window_keyframes: " << config.optimize_sliding_window_keyframes << std::endl;
-
-    nh.getParam("num_clouds_submap", config.n_clouds);
-    std::cout << "num_clouds_submap: " << config.n_clouds << std::endl;
-
-    nh.getParam("num_control_poses", config.num_control_poses);
-    std::cout << "num_control_poses: " << config.num_control_poses << std::endl;
-
-    nh.getParam("last_n_keyframes_for_optim", config.last_n_keyframes_for_optim);
-    std::cout << "last_n_keyframes_for_optim: " << config.last_n_keyframes_for_optim << std::endl;
-
-    nh.getParam("closest_k_keyframes_as_static_points", config.closest_k_keyframes_as_static_points);
-    std::cout << "closest_k_keyframes_as_static_points: " << config.closest_k_keyframes_as_static_points << std::endl;
-
-    nh.getParam("alpha_keyframe_optim", config.alpha_keyframe_optim);
-    std::cout << "alpha_keyframe_optim: " << config.alpha_keyframe_optim << std::endl;
-
-    nh.getParam("num_iter_keyframe_optim", config.num_iter_keyframe_optim);
-    std::cout << "num_iter_keyframe_optim: " << config.num_iter_keyframe_optim << std::endl;
-
-    nh.getParam("imu_factor_weight_submap", config.imu_factor_weight_submap);
-    std::cout << "imu_factor_weight_submap: " << config.imu_factor_weight_submap << std::endl;
-
-    nh.getParam("epsilon_keyframe_opt", config.epsilon_keyframe_opt);
-    std::cout << "epsilon_keyframe_opt: " << config.epsilon_keyframe_opt << std::endl;
-
-    nh.getParam("dist_new_keyframe", config.dist_new_keyframe);
-    std::cout << "dist_new_keyframe: " << config.dist_new_keyframe << std::endl;
-
-    nh.getParam("min_overlap_new_keyframe", config.min_overlap_new_keyframe);
-    std::cout << "min_overlap_new_keyframe: " << config.min_overlap_new_keyframe << std::endl;
-
-    nh.getParam("use_imu", config.use_imu);
-    std::cout << "use_imu: " << config.use_imu << std::endl;
-
-    nh.getParam("num_iter_sliding_window_optim", config.num_iter_sliding_window_optim);
-    std::cout << "num_iter_sliding_window_optim: " << config.num_iter_sliding_window_optim << std::endl;
-
-    nh.getParam("alpha_sliding_window_imu", config.alpha_sliding_window_imu);
-    std::cout << "alpha_sliding_window_imu: " << config.alpha_sliding_window_imu << std::endl;
-
-    nh.getParam("alpha_sliding_window_no_imu", config.alpha_sliding_window_no_imu);
-    std::cout << "alpha_sliding_window_no_imu: " << config.alpha_sliding_window_no_imu << std::endl;
-
-    nh.getParam("dist_static_points_keyframe", config.dist_static_points_keyframe);
-    std::cout << "dist_static_points_keyframe: " << config.dist_static_points_keyframe << std::endl;
-
-    nh.getParam("gravity_outlier_thresh", config.gravity_outlier_thresh);
-    std::cout << "gravity_outlier_thresh: " << config.gravity_outlier_thresh << std::endl;
-
-    bool acceleration_in_g = false;
-    nh.getParam("acceleration_in_g", acceleration_in_g);
-    std::cout << "acceleration_in_g: " << acceleration_in_g << std::endl;
-
-    double sigma_gyr;
-
-    nh.getParam("sigma_gyr", sigma_gyr);
-    std::cout << "sigma_gyr: " << sigma_gyr << std::endl;
-
-    config.cov_gyr = sigma_gyr * sigma_gyr * Matrix3d::Identity();
-
-    double sigma_acc;
-    nh.getParam("sigma_acc", sigma_acc);
-    std::cout << "sigma_acc: " << sigma_acc << std::endl;
-
-    config.cov_acc = sigma_acc * sigma_acc * Matrix3d::Identity();
-
-    nh.getParam("sensor", config.sensor);
-    std::cout << "Sensor: " << config.sensor << std::endl;
-
-    // DEBUG
-    if (false)
-    {
-        std::string bag_dirs2 = "/home/david/Rosbags/Hilti/Benchmark_seq/exp03_construction_stairs.bag";
-
-        saveMap = false;
-
-        bagnames = splitIntoWords(bag_dirs2);
-
-        Eigen::Quaternionf q;
-
-        q.x() = 0.7094397486399825;
-        q.y() = -0.7047651311547696;
-        q.z() = 0.001135774698382635;
-        q.w() = -0.0002509459564800096;
-
-        imu2lidar.block(0, 0, 3, 3) = q.normalized().toRotationMatrix();
-        imu2lidar(0, 3) = 0.0;
-        imu2lidar(1, 3) = 0.0;
-        imu2lidar(2, 3) = 0.055;
-        lidar2imu = imu2lidar.inverse();
-
-        timeshift_to_imu0 = 0.0;
-
-        imuSubTopicName = "/alphasense/imu";
-        lidarSubTopicName = "/hesai/pandar";
-
-        config.cov_gyr = 1e-4 * Matrix3d::Identity();
-        config.cov_acc = 1e-4 * Matrix3d::Identity();
-        config.n_clouds = 10;
-        config.sensor = "hesai";
-        config.last_n_keyframes_for_optim = 5;
-        config.num_iter_keyframe_optim = 1;
-        config.num_iter_sliding_window_optim = 5;
-        config.num_control_poses = 10;
-        config.use_imu = true;
-        config.max_num_points_per_scan = 1000;
-        config.minDistDS = 10.0;
-        config.dist_new_keyframe = 0.3;
-        config.min_overlap_new_keyframe = 0.95;
-        config.alpha_keyframe_optim = 0.0000;
-
-        sigma_acc = 0.2;
-        sigma_gyr = 0.05;
-
-        result_dir = "/home/david/optim";
-
-        cov_gyr = Eigen::Matrix3d::Identity() * std::pow(sigma_gyr, 2);
-        cov_acc = Eigen::Matrix3d::Identity() * std::pow(sigma_acc, 2);
-    }
-
-    DmsaSLAMObj.config.lidarToImuTform = lidar2imu;
-    config.lidarToImuTform = lidar2imu;
-
-    pubMap = nh.advertise<sensor_msgs::PointCloud2>("/dmsa_slam/map", 1);
-    pubSubmap = nh.advertise<sensor_msgs::PointCloud2>("/dmsa_slam/submap", 1);
-    pubPose = nh.advertise<geometry_msgs::PoseStamped>("/dmsa_slam/pose", 1);
-    pubTraj = nh.advertise<sensor_msgs::PointCloud2>("/dmsa_slam/traj", 1);
-
-    // livox imu acceleration scaling
-    if (acceleration_in_g)
-    {
-        accUnitScale = 9.81;
-    }
-
-    DmsaSLAMObj = DmsaSlam(config);
+std::vector<std::string> splitIntoWords(const std::string &text)
+{
+    std::istringstream stream(text);
+    std::vector<std::string> words;
+    for (std::string word; stream >> word;)
+        words.push_back(word);
+    return words;
 }
 
-dmsa_slam_ros::~dmsa_slam_ros()
+std_msgs::Header makeHeader(double stamp)
 {
+    std_msgs::Header header;
+    header.frame_id = kWorldFrame;
+    header.stamp.fromSec(stamp);
+    return header;
 }
 
-void dmsa_slam_ros::spin()
+sensor_msgs::PointCloud2 toMessage(const std::vector<Eigen::Vector3f> &points, double stamp)
 {
-    // Outputting the words
-    std::cout << "You entered the following rosbags:" << std::endl;
-    for (const auto &rosbagdir : bagnames)
+    pcl::PointCloud<pcl::PointXYZ> cloud;
+    cloud.reserve(points.size());
+    for (const Eigen::Vector3f &point : points)
+        cloud.push_back(pcl::PointXYZ(point.x(), point.y(), point.z()));
+    sensor_msgs::PointCloud2 message;
+    pcl::toROSMsg(cloud, message);
+    message.header = makeHeader(stamp);
+    return message;
+}
+
+pcl::PointCloud<pcl::PointNormal> toPointCloud(const dmsa::KeyframeMap &map)
+{
+    pcl::PointCloud<pcl::PointNormal> cloud;
+    for (const dmsa::Keyframe &keyframe : map.keyframes())
     {
-        std::cout << rosbagdir << std::endl;
-    };
+        const Eigen::Matrix3f rotation = keyframe.pose.rotation.cast<float>();
+        for (const dmsa::MapPoint &point : keyframe.points)
+        {
+            pcl::PointNormal target;
+            target.getVector3fMap() = (keyframe.pose * point.position.cast<double>()).cast<float>();
+            target.getNormalVector3fMap() = rotation * point.normal;
+            cloud.push_back(target);
+        }
+    }
+    return cloud;
+}
 
-    std::vector<std::string> topics;
+} // namespace
 
-    topics.push_back(lidarSubTopicName);
-    topics.push_back(imuSubTopicName);
+std::vector<std::string> ParameterReader::unknownParameters() const
+{
+    const std::string prefix = nodeHandle_.getNamespace() + "/";
+    std::vector<std::string> allNames;
+    nodeHandle_.getParamNames(allNames);
 
-    for (auto rosbagDir : bagnames)
+    std::vector<std::string> result;
+    for (const std::string &name : allNames)
+        if (name.compare(0, prefix.size(), prefix) == 0 && knownNames_.count(name.substr(prefix.size())) == 0)
+            result.push_back(name.substr(prefix.size()));
+    return result;
+}
+
+DmsaSlamRos::DmsaSlamRos()
+{
+    loadParameters();
+    decoder_ = std::make_unique<PointCloudDecoder>(sensor_);
+    slam_ = std::make_unique<dmsa::DmsaSlam>(config_);
+
+    mapPublisher_ = nodeHandle_.advertise<sensor_msgs::PointCloud2>("/dmsa_slam/map", 1);
+    submapPublisher_ = nodeHandle_.advertise<sensor_msgs::PointCloud2>("/dmsa_slam/submap", 1);
+    posePublisher_ = nodeHandle_.advertise<geometry_msgs::PoseStamped>("/dmsa_slam/pose", 1);
+    trajectoryPublisher_ = nodeHandle_.advertise<sensor_msgs::PointCloud2>("/dmsa_slam/traj", 1);
+}
+
+void DmsaSlamRos::loadParameters()
+{
+    ParameterReader reader(nodeHandle_);
+
+    std::string bagFiles;
+    reader.read("bag_dirs", bagFiles);
+    bagFiles_ = splitIntoWords(bagFiles);
+    reader.read("result_dir", resultDirectory_);
+    reader.read("save_interval", saveInterval_);
+    reader.read("exit_when_finished", exitWhenFinished_);
+    reader.read("sensor", sensor_);
+    reader.read("lidar_topic", lidarTopic_);
+    reader.read("imu_topic", imuTopic_);
+    bool isAccelerationInG = false;
+    reader.read("acceleration_in_g", isAccelerationInG);
+    accelerationScale_ = isAccelerationInG ? kStandardGravity : 1.0;
+
+    reader.read("num_threads", config_.numThreads);
+    int randomSeed = static_cast<int>(config_.randomSeed);
+    reader.read("random_seed", randomSeed);
+    config_.randomSeed = static_cast<std::uint32_t>(randomSeed);
+
+    reader.read("max_num_points_per_scan", config_.maxNumPointsPerScan);
+    reader.read("min_grid_size", config_.minGridSize);
+    reader.read("min_distance_ds", config_.minDistanceDs);
+    reader.read("min_dist", config_.minDist);
+    reader.read("max_dist", config_.maxDist);
+
+    Eigen::Quaterniond imuToLidarRotation = Eigen::Quaterniond::Identity();
+    reader.read("q_x", imuToLidarRotation.x());
+    reader.read("q_y", imuToLidarRotation.y());
+    reader.read("q_z", imuToLidarRotation.z());
+    reader.read("q_w", imuToLidarRotation.w());
+    dmsa::Pose imuToLidar;
+    reader.read("t_x", imuToLidar.translation.x());
+    reader.read("t_y", imuToLidar.translation.y());
+    reader.read("t_z", imuToLidar.translation.z());
+    imuToLidar.rotation = imuToLidarRotation.normalized().toRotationMatrix();
+    config_.lidarToImu = imuToLidar.inverse();
+
+    reader.read("num_clouds_submap", config_.numCloudsSubmap);
+    reader.read("num_control_poses", config_.numControlPoses);
+    reader.read("dt_res", config_.timeResolution);
+    reader.read("max_scan_gap", config_.maxScanGap);
+    reader.read("min_num_points_gauss", config_.minNumPointsGauss);
+    reader.read("num_iter_sliding_window_optim", config_.numIterSlidingWindowOptim);
+    reader.read("alpha_sliding_window_imu", config_.alphaSlidingWindowImu);
+    reader.read("alpha_sliding_window_no_imu", config_.alphaSlidingWindowNoImu);
+    reader.read("max_step_sliding_window_imu", config_.maxStepSlidingWindowImu);
+    reader.read("max_step_sliding_window_no_imu", config_.maxStepSlidingWindowNoImu);
+    reader.read("epsilon_sliding_window_opt", config_.epsilonSlidingWindowOpt);
+
+    reader.read("use_imu", config_.useImu);
+    reader.read("timeshift_lidar2imu", config_.timeshiftLidar2Imu);
+    reader.read("sigma_gyr", config_.sigmaGyr);
+    reader.read("sigma_acc", config_.sigmaAcc);
+    reader.read("imu_factor_weight_submap", config_.imuFactorWeightSubmap);
+    reader.read("gyro_bias_gain", config_.gyroBiasGain);
+    reader.read("acc_bias_gain", config_.accBiasGain);
+    reader.read("gravity_norm", config_.gravityNorm);
+
+    reader.read("dist_new_keyframe", config_.distNewKeyframe);
+    reader.read("min_overlap_new_keyframe", config_.minOverlapNewKeyframe);
+    reader.read("min_tracking_overlap", config_.minTrackingOverlap);
+    reader.read("closest_k_keyframes_as_static_points", config_.closestKKeyframesAsStaticPoints);
+    reader.read("dist_static_points_keyframe", config_.distStaticPointsKeyframe);
+    reader.read("last_n_keyframes_for_optim", config_.lastNKeyframesForOptim);
+
+    reader.read("optimize_sliding_window_keyframes", config_.optimizeSlidingWindowKeyframes);
+    reader.read("min_num_points_gauss_key", config_.minNumPointsGaussKey);
+    reader.read("num_iter_keyframe_optim", config_.numIterKeyframeOptim);
+    reader.read("alpha_keyframe_optim", config_.alphaKeyframeOptim);
+    reader.read("max_step_keyframe_optim", config_.maxStepKeyframeOptim);
+    reader.read("epsilon_keyframe_opt", config_.epsilonKeyframeOpt);
+    reader.read("use_gravity_term_in_keyframe_opt", config_.useGravityTermInKeyframeOpt);
+    reader.read("balancing_factor_gravity", config_.balancingFactorGravity);
+    reader.read("gravity_outlier_thresh", config_.gravityOutlierThresh);
+    reader.read("use_odometry_term_in_keyframe_opt", config_.useOdometryTermInKeyframeOpt);
+    reader.read("balancing_factor_odometry", config_.balancingFactorOdometry);
+
+    reader.read("use_loop_closure", config_.useLoopClosure);
+    reader.read("loop_search_radius", config_.loopSearchRadius);
+    reader.read("loop_min_overlap", config_.loopMinOverlap);
+
+    reader.read("grid_size_1_factor", config_.gridSize1Factor);
+    reader.read("grid_size_2_factor", config_.gridSize2Factor);
+    reader.read("planarity_exponent", config_.planarityExponent);
+
+    for (const std::string &name : reader.unknownParameters())
+        ROS_WARN_STREAM("Parameter '" << name << "' is unknown and has no effect");
+
+    if (bagFiles_.empty())
+        throw std::invalid_argument("Parameter 'bag_dirs' does not contain a rosbag");
+    if (resultDirectory_.empty())
+        throw std::invalid_argument("Parameter 'result_dir' is not set");
+    if (config_.useImu && imuTopic_.empty())
+        throw std::invalid_argument("Parameter 'imu_topic' is required if 'use_imu' is true");
+}
+
+void DmsaSlamRos::run()
+{
+    startTime_ = ros::WallTime::now();
+
+    for (const std::string &bagFile : bagFiles_)
     {
+        ROS_INFO_STREAM("Processing " << bagFile);
         rosbag::Bag bag;
-
         try
         {
-            bag.open(rosbagDir);
+            bag.open(bagFile, rosbag::bagmode::Read);
         }
-        catch (...)
+        catch (const rosbag::BagException &exception)
         {
-            std::cerr << "Rosbag directory (" << rosbagDir << ") is invalid, processing is aborted\n";
-            return;
+            ROS_ERROR_STREAM("Rosbag " << bagFile << " cannot be opened: " << exception.what());
+            break;
         }
-
-        rosbag::View view(bag, rosbag::TopicQuery(topics));
-
-        for (rosbag::MessageInstance const m : view)
-        {
-            sensor_msgs::PointCloud2::ConstPtr pc2Ptr = m.instantiate<sensor_msgs::PointCloud2>();
-
-            if (pc2Ptr != nullptr)
-                callbackPointCloud(pc2Ptr);
-
-            sensor_msgs::Imu::ConstPtr imuDataPtr = m.instantiate<sensor_msgs::Imu>();
-
-            if (imuDataPtr != nullptr)
-                callbackImuData(imuDataPtr);
-        }
-
-        bag.close();
+        if (!processBag(bag))
+            break;
     }
 
-    // Save the cloud to a .pcd file
-    std::string filename = result_dir + "/PointCloud.pcd";
-    if (io::savePCDFileASCII(filename, DmsaSLAMObj.KeyframeMap.globalPoints) == -1)
-    {
-        PCL_ERROR("Failed to save PCD file\n");
-    }
+    if (const auto result = slam_->finish())
+        handleResult(*result);
 
-    // save poses
-    DmsaSLAMObj.savePoses(result_dir);
+    if (numProcessedScans_ == 0)
+        ROS_ERROR("No pose was estimated, check the topics and the sensor type");
+    saveResults();
+    publishMap();
+    ROS_INFO("Processing of rosbags/s finished . . .");
 
-    std::cout << "Processing of rosbags/s finished . . . " << std::endl;
-
-    ros::Rate rate(1000);
-
-    while (ros::ok())
-    {
-        ros::spinOnce();
-
-        rate.sleep();
-    }
-
+    // Keep the node alive, so that the map can be inspected in RViz.
+    if (!exitWhenFinished_)
+        ros::spin();
 }
 
-void dmsa_slam_ros::callbackImuData(const sensor_msgs::Imu::ConstPtr &msg)
+bool DmsaSlamRos::processBag(const rosbag::Bag &bag)
 {
+    std::vector<std::string> topics = {lidarTopic_};
+    if (config_.useImu)
+        topics.push_back(imuTopic_);
 
-    // save measurements
-    Eigen::Vector3d accVec = accUnitScale*Vector3d(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z);
-    Eigen::Vector3d angVelVec = Vector3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
-    double stamp = msg->header.stamp.toSec();
-
-
-    /* ADD IMU MEASUREMENTS TO DMSA SLAM */
-    DmsaSLAMObj.processImuMeasurements(accVec, angVelVec, stamp);
+    rosbag::View view(bag, rosbag::TopicQuery(topics));
+    for (const rosbag::MessageInstance &message : view)
+    {
+        if (!ros::ok())
+            return false;
+        if (const auto imuMessage = message.instantiate<sensor_msgs::Imu>())
+            handleImu(*imuMessage);
+        else if (const auto cloudMessage = message.instantiate<sensor_msgs::PointCloud2>())
+            handlePointCloud(*cloudMessage);
+        else
+            ROS_WARN_STREAM_ONCE("Messages of type " << message.getDataType() << " are not supported");
+    }
+    return true;
 }
 
-void dmsa_slam_ros::publishPointCloudsAndPose()
+void DmsaSlamRos::handleImu(const sensor_msgs::Imu &message)
 {
-    if (DmsaSLAMObj.KeyframeMap.keyframeDataBuffer.getNumElements() <= 0) return;
+    dmsa::ImuSample sample;
+    sample.stamp = message.header.stamp.toSec();
+    sample.acceleration = accelerationScale_ * Eigen::Vector3d(message.linear_acceleration.x,
+                                                               message.linear_acceleration.y,
+                                                               message.linear_acceleration.z);
+    sample.angularVelocity =
+        Eigen::Vector3d(message.angular_velocity.x, message.angular_velocity.y, message.angular_velocity.z);
+    slam_->addImuMeasurement(sample);
+}
 
-    sensor_msgs::PointCloud2 mapMsg,submapMsg, trajMsg;
-
-    PointCloud<PointXYZ> currPosition;
-
-    currPosition.points.resize(1);
-    currPosition.points[0].x = DmsaSLAMObj.currTraj->controlPoses.globalPoses.Translations(0,0);
-    currPosition.points[0].y = DmsaSLAMObj.currTraj->controlPoses.globalPoses.Translations(1,0);
-    currPosition.points[0].z = DmsaSLAMObj.currTraj->controlPoses.globalPoses.Translations(2,0);
-
-    pcl::toROSMsg(DmsaSLAMObj.currTraj->globalPoints, submapMsg);
-    pcl::toROSMsg(currPosition, trajMsg);
-
-    submapMsg.header.frame_id = "map";
-    trajMsg.header.frame_id = "map";
-
-    pubSubmap.publish(submapMsg);
-    pubTraj.publish(trajMsg);
-
-    geometry_msgs::PoseStamped currPose;
-
-    currPose.pose.position.x = DmsaSLAMObj.currTraj->controlPoses.globalPoses.Translations(0,0);
-    currPose.pose.position.y = DmsaSLAMObj.currTraj->controlPoses.globalPoses.Translations(1,0);
-    currPose.pose.position.z = DmsaSLAMObj.currTraj->controlPoses.globalPoses.Translations(2,0);
-
-    Matrix3d R = axang2rotm(DmsaSLAMObj.currTraj->controlPoses.globalPoses.Orientations.col(0));
-    Quaterniond q(R);
-
-    currPose.pose.orientation.x = q.x();
-    currPose.pose.orientation.y = q.y();
-    currPose.pose.orientation.z = q.z();
-    currPose.pose.orientation.w = q.w();
-
-    currPose.header.frame_id = "map";
-    pubPose.publish(currPose);
-
-    // publish map not every cycle
-    if (DmsaSLAMObj.pcBuffer->getNumUpdates() % 20 == 0)
-    {
-        pcl::toROSMsg(DmsaSLAMObj.KeyframeMap.globalPoints, mapMsg);
-
-        mapMsg.header.frame_id = "map";
-
-        pubMap.publish(mapMsg);
-    }
-
+void DmsaSlamRos::handlePointCloud(const sensor_msgs::PointCloud2 &message)
+{
+    auto scan = decoder_->decode(message);
+    if (!scan)
+        return;
+    if (const auto result = slam_->addScan(std::move(*scan)))
+        handleResult(*result);
     ros::spinOnce();
 }
 
-void dmsa_slam_ros::callbackPointCloud(const sensor_msgs::PointCloud2::ConstPtr &msg)
+void DmsaSlamRos::handleResult(const dmsa::FrameResult &result)
 {
-    PointCloudPlus::Ptr newPC(new PointCloudPlus);
+    ++numProcessedScans_;
+    if (firstStamp_ < 0.0)
+        firstStamp_ = result.stamp;
+    processedDuration_ = result.stamp - firstStamp_;
 
-    newPC->resize(msg->height * msg->width);
-
-    int arrayPosition;
-    uint8_t ring_tmp8;
-    int8_t ring_int8;
-    uint16_t ring_tmp;
-    uint32_t relStampNano;
-    double stampMsg = msg->header.stamp.toSec();
-
-    // only relevant for unknown sensor type
-    if (config.sensor == "unknown" && lastPcMsgStamp < 0.0)
+    if (!result.isTracking)
+        ROS_WARN_STREAM("Unreliable registration at " << processedDuration_ << " s, overlap: " << result.overlap);
+    if (numProcessedScans_ % kStatusInterval == 0)
     {
-        lastPcMsgStamp = stampMsg;
+        const double elapsed = (ros::WallTime::now() - startTime_).toSec();
+        ROS_INFO_STREAM("Processed " << processedDuration_ << " s (real-time factor " << processedDuration_ / elapsed
+                                     << "), keyframes: " << slam_->map().size() << ", overlap: " << result.overlap
+                                     << ", point sets: " << result.optimization.numPointSets);
+    }
+
+    publish(result);
+    if (numProcessedScans_ % kMapPublishInterval == 0)
+        publishMap();
+    if (saveInterval_ > 0 && numProcessedScans_ % saveInterval_ == 0)
+        saveResults();
+}
+
+void DmsaSlamRos::publish(const dmsa::FrameResult &result) const
+{
+    if (submapPublisher_.getNumSubscribers() > 0)
+        submapPublisher_.publish(toMessage(slam_->windowPoints(), result.stamp));
+    if (trajectoryPublisher_.getNumSubscribers() > 0)
+        trajectoryPublisher_.publish(toMessage({result.pose.translation.cast<float>()}, result.stamp));
+
+    const Eigen::Quaterniond rotation(result.pose.rotation);
+    geometry_msgs::PoseStamped message;
+    message.header = makeHeader(result.stamp);
+    message.pose.position.x = result.pose.translation.x();
+    message.pose.position.y = result.pose.translation.y();
+    message.pose.position.z = result.pose.translation.z();
+    message.pose.orientation.x = rotation.x();
+    message.pose.orientation.y = rotation.y();
+    message.pose.orientation.z = rotation.z();
+    message.pose.orientation.w = rotation.w();
+    posePublisher_.publish(message);
+}
+
+void DmsaSlamRos::publishMap() const
+{
+    if (mapPublisher_.getNumSubscribers() == 0)
         return;
-    }
+    sensor_msgs::PointCloud2 message;
+    pcl::toROSMsg(toPointCloud(slam_->map()), message);
+    message.header.frame_id = kWorldFrame;
+    mapPublisher_.publish(message);
+}
 
-    double deltaTPcs = stampMsg - lastPcMsgStamp;
-
-    float tmpStampFloat;
-    double tmpStampDouble;
-
-    for (uint k = 0; k < msg->height * msg->width; ++k)
+void DmsaSlamRos::saveResults() const
+{
+    try
     {
-        arrayPosition = k * msg->point_step;
-
-        newPC->at(k).isStatic = 0;
-
-        // xyz
-        memcpy(&newPC->at(k).x, &msg->data[arrayPosition + msg->fields[0].offset], sizeof(float));
-        memcpy(&newPC->at(k).y, &msg->data[arrayPosition + msg->fields[1].offset], sizeof(float));
-        memcpy(&newPC->at(k).z, &msg->data[arrayPosition + msg->fields[2].offset], sizeof(float));
-
-        if (config.sensor == "hesai")
-        {
-            // stamp and ring
-            memcpy(&tmpStampDouble, &msg->data[arrayPosition + msg->fields[4].offset], sizeof(double));
-            memcpy(&ring_tmp, &msg->data[arrayPosition + msg->fields[5].offset], sizeof(uint16_t));
-
-            newPC->at(k).stamp = tmpStampDouble;
-            newPC->at(k).id = (int)ring_tmp;
-        }
-        else if (config.sensor == "ouster")
-        {
-            // stamp and ring
-            memcpy(&relStampNano, &msg->data[arrayPosition + msg->fields[4].offset], sizeof(uint32_t));
-            memcpy(&ring_tmp8, &msg->data[arrayPosition + msg->fields[6].offset], sizeof(uint8_t));
-
-            tmpStampDouble = stampMsg + 1e-9 * (double)relStampNano;
-
-            newPC->at(k).stamp = tmpStampDouble;
-            newPC->at(k).id = (int)ring_tmp8;
-        }
-        else if (config.sensor == "robosense")
-        {
-            // stamp and ring
-            memcpy(&tmpStampDouble, &msg->data[arrayPosition + msg->fields[5].offset], sizeof(double));
-            memcpy(&ring_tmp, &msg->data[arrayPosition + msg->fields[4].offset], sizeof(uint16_t));
-
-            newPC->at(k).stamp = tmpStampDouble;
-            newPC->at(k).id = (int)ring_tmp;
-        }
-        else if (config.sensor == "velodyne")
-        {
-            // stamp and ring
-            memcpy(&tmpStampFloat, &msg->data[arrayPosition + msg->fields[5].offset], sizeof(float));
-            memcpy(&ring_tmp, &msg->data[arrayPosition + msg->fields[4].offset], sizeof(uint16_t));
-
-            newPC->at(k).stamp = stampMsg + static_cast<double>(tmpStampFloat);
-            newPC->at(k).id = (int)ring_tmp;
-        }
-        else if (config.sensor == "livoxXYZRTLT_s")
-        {
-            // stamp and ring
-            memcpy(&tmpStampDouble, &msg->data[arrayPosition + msg->fields[6].offset], sizeof(double));
-
-            newPC->at(k).stamp = tmpStampDouble;
-
-            // add artificial ring index
-            newPC->at(k).id = k % 1000;
-        }
-        else if (config.sensor == "livoxXYZRTLT_ns")
-        {
-            // stamp and ring
-            memcpy(&tmpStampDouble, &msg->data[arrayPosition + msg->fields[6].offset], sizeof(double));
-
-            // multiply point stamp with 1e-9 to recieve correct stamp - this is a workaround since there is a bug in the livox2 driver
-            newPC->at(k).stamp = 1e-9 * tmpStampDouble;
-
-            // add artificial ring index
-            newPC->at(k).id = k % 1000;
-        }
-        else if (config.sensor == "sick")
-        {
-            // stamp and ring
-            memcpy(&tmpStampFloat, &msg->data[arrayPosition + msg->fields[8].offset], sizeof(float));
-            memcpy(&ring_int8, &msg->data[arrayPosition + msg->fields[11].offset], sizeof(int8_t));
-
-            newPC->at(k).stamp = stampMsg + static_cast<double>(tmpStampFloat);
-            newPC->at(k).id = static_cast<int>(ring_int8);
-        }
-        else if (config.sensor == "unknown")
-        {
-            // use heuristic stamp
-            newPC->at(k).stamp = stampMsg + deltaTPcs * (double)k / (double)(msg->height * msg->width);
-
-            // add artificial ring index
-            newPC->at(k).id = k % 1000;
-        }
+        dmsa::writeTumFile(resultDirectory_ + "/Poses.txt", slam_->trajectory());
+        const pcl::PointCloud<pcl::PointNormal> cloud = toPointCloud(slam_->map());
+        if (!cloud.empty())
+            pcl::io::savePCDFileBinary(resultDirectory_ + "/PointCloud.pcd", cloud);
     }
-
-    /* PROCESS POINT CLOUD IN DMSA SLAM */
-    DmsaSLAMObj.processPointCloud(newPC);
-
-    // publish in ros
-    publishPointCloudsAndPose();
-
-    // save data in directory
-    if (saveMap && DmsaSLAMObj.pcBuffer->getNumUpdates() % 20 == 0 && DmsaSLAMObj.KeyframeMap.keyframeDataBuffer.getNumUpdates() > 0)
+    catch (const std::exception &exception)
     {
-        // save poses
-        DmsaSLAMObj.savePoses(result_dir);
-
-        // Save the cloud to a .pcd file
-        std::string filename = result_dir + "/PointCloud.pcd";
-        if (io::savePCDFileASCII(filename, DmsaSLAMObj.KeyframeMap.globalPoints) == -1)
-        {
-            PCL_ERROR("Failed to save PCD file\n");
-        }
+        ROS_ERROR_STREAM("Results cannot be saved: " << exception.what());
     }
-
-
-
-    // update last stamp
-    lastPcMsgStamp = stampMsg;
 }

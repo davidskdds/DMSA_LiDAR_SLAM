@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 
 <launch>
+  <!-- waiting threads sleep instead of occupying a CPU core -->
+  <env name="OMP_WAIT_POLICY" value="passive" />
 
   
   <node name="dmsa_slam_ros" pkg="dmsa_slam_ros" type="dmsa_slam_ros" output="screen">

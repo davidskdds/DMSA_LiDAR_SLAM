@@ -7,7 +7,6 @@ bag_dirs: "/path/to/rosbag.bag"
 result_dir: "/home/USERNAME"
 
 # true: live viewer window will open (pcl-viewer), false: no live view
-live_view: true
 
 ## LiDAR SETTINGS
 

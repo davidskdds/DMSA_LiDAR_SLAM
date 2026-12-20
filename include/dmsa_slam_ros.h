@@ -6,84 +6,62 @@
  * this file. If not, please write to: davidskuddis@web.de, or visit: https://opensource.org/license/mit/
  */
 
-#include "ros/ros.h"
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <ros/ros.h>
+#include <rosbag/bag.h>
 #include <sensor_msgs/Imu.h>
 #include <sensor_msgs/PointCloud2.h>
-#include <geometry_msgs/PoseStamped.h>
+
 #include "DMSA/DmsaSlam.h"
-#include <string>
-#include <Eigen/Core>
-#include <Eigen/Geometry>
-#include <Eigen/Dense>
-#include <math.h>
-#include <fstream>
-#include <iostream>
-#include <chrono>
-#include <ctime>
+#include "PointCloudDecoder.h"
 
-// Function to split the input string into a vector of strings
-inline std::vector<std::string> splitIntoWords(const std::string &str)
+/// Reads LiDAR and IMU data from rosbags, runs the SLAM and publishes and saves the results.
+class DmsaSlamRos
 {
-  std::istringstream iss(str);
-  std::vector<std::string> words;
-  std::string word;
-
-  while (iss >> word)
-  {
-    words.push_back(word);
-  }
-
-  return words;
-}
-
-class dmsa_slam_ros
-{
-
 public:
-  dmsa_slam_ros();
-  ~dmsa_slam_ros();
-  void spin();
+    /// Loads all parameters from the private namespace of the node.
+    /// @throws std::invalid_argument if a parameter is invalid
+    DmsaSlamRos();
+
+    /// Processes all rosbags and returns afterwards or if ROS is shut down.
+    void run();
 
 private:
-  ros::NodeHandle nh_;
+    void loadParameters();
+    /// @return false if the processing was interrupted
+    bool processBag(const rosbag::Bag &bag);
 
-  DmsaSlam DmsaSLAMObj;
+    void handleImu(const sensor_msgs::Imu &message);
+    void handlePointCloud(const sensor_msgs::PointCloud2 &message);
+    void handleResult(const dmsa::FrameResult &result);
 
-  bool saveMap = true;
+    void publish(const dmsa::FrameResult &result) const;
+    void publishMap() const;
+    void saveResults() const;
 
-  std::vector<std::string> bagnames;
+    ros::NodeHandle nodeHandle_{"~"};
+    ros::Publisher mapPublisher_, submapPublisher_, posePublisher_, trajectoryPublisher_;
 
-  std::string lidarSubTopicName, imuSubTopicName;
+    // parameters of the node
+    dmsa::Config config_;
+    std::vector<std::string> bagFiles_;
+    std::string resultDirectory_;
+    std::string lidarTopic_, imuTopic_;
+    std::string sensor_ = "hesai";
+    double accelerationScale_ = 1.0;
+    int saveInterval_ = 200; ///< number of scans between intermediate results, 0 disables them
+    bool exitWhenFinished_ = false;
 
-  // config
-  Config config;
-  std::string result_dir;
+    std::unique_ptr<PointCloudDecoder> decoder_;
+    std::unique_ptr<dmsa::DmsaSlam> slam_;
 
-  void callbackImuData(const sensor_msgs::Imu::ConstPtr &msg);
-  void callbackPointCloud(const sensor_msgs::PointCloud2::ConstPtr &msg);
-
-  void publishPointCloudsAndPose();
-
-  ros::Publisher pubMap;
-  ros::Publisher pubSubmap;
-  ros::Publisher pubPose;
-  ros::Publisher pubTraj;
-
-  Eigen::Matrix4f lidar2imu;
-  Eigen::Matrix4f imu2lidar;
-
-  Eigen::Matrix3d cov_gyr;
-  Eigen::Matrix3d cov_acc;
-
-  Eigen::Vector3d lastKeyPos;
-  Eigen::Vector3d lastKeyAxang;
-
-  Eigen::Matrix3Xd ActivePoints;
-  Eigen::Vector3d lastPosUpdateActivePoints;
-
-
-  // config
-  double lastPcMsgStamp = -1.0;
-  double timeshift_to_imu0;
-  double accUnitScale = 1.0;
+    int numProcessedScans_ = 0;
+    double processedDuration_ = 0.0; ///< duration of the processed data [s]
+    double firstStamp_ = -1.0;
+    ros::WallTime startTime_;
 };

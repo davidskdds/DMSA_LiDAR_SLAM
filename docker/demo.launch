@@ -1,6 +1,8 @@
 <?xml version="1.0"?>
 <!-- Headless variant of launch/<config>.launch (no RViz). bag_dirs/result_dir are overridden. -->
 <launch>
+  <!-- waiting threads sleep instead of occupying a CPU core -->
+  <env name="OMP_WAIT_POLICY" value="passive" />
   <arg name="config" default="hilti_2022"/>
   <arg name="bag" />
   <arg name="out" />
